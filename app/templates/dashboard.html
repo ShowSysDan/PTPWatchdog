@@ -38,9 +38,9 @@
     <dl class="facts domain">
       <dt>{{ 'PTPv1' if d.name.startswith('v1/') else 'PTPv2' }}</dt><dd>domain {{ d.name[3:] }}{% if d.rate is not none %}, {{ '%.1f'|format(d.rate) }} Sync/s{% endif %}</dd>
       <dt>Leader</dt><dd>{{ d.leader or 'none' }}{% if d.leader and d.leader_for %} <span class="hint">for {{ d.leader_for|dur }}</span>{% endif %}</dd>
-      <dt>Clock ID</dt><dd class="mono">{{ d.gm or 'not seen yet' }}</dd>
+      <dt>Clock ID</dt><dd class="mono">{{ d.gm or 'not known' }}</dd>
     </dl>
-    {% else %}{% if r.enabled %}<p class="empty">No PTP seen yet.</p>{% endif %}
+    {% else %}{% if r.enabled %}<p class="empty">PTPWatchdog did not receive PTP on this network.</p>{% endif %}
     {% endfor %}
     {{ sparkline(r.bars, r.label) }}
   </article>
@@ -48,13 +48,14 @@
 </div>
 <section class="page">
   <div class="page-head"><h2>Recent problems</h2><a href="{{ url_for('main.events_page') }}">All events</a></div>
-  {% if recent %}{{ event_table(recent) }}{% else %}<p class="empty">None logged.</p>{% endif %}
+  {% if recent %}{{ event_table(recent) }}{% else %}<p class="empty">There are no problems in the event log.</p>{% endif %}
 </section>
 {% else %}
 <section class="page">
-  <div class="page-head"><h2>Nothing to watch yet</h2></div>
-  <p class="lede">Add a VLAN with a PTP listener, or a listener on an interface that is already there.</p>
+  <div class="page-head"><h2>No networks</h2></div>
+  {% if can_manage %}<p class="lede">To start, add a VLAN with a PTP listener. As an alternative, add a listener on an available interface.</p>
   <p><a href="{{ url_for('network.network_page') }}">Go to Network</a></p>
+  {% else %}<p class="lede">An admin must add a network.</p>{% endif %}
 </section>
 {% endif %}
 </div>

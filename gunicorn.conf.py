@@ -24,7 +24,7 @@ def _listener(address, interface):
 
 
 if not _mgmt:
-    raise RuntimeError("MGMT_INTERFACE is not set in .env; run: sudo bash install.sh")
+    raise RuntimeError("MGMT_INTERFACE is not set in .env. Do: sudo bash install.sh")
 try:
     _sockets = [_listener("0.0.0.0", _mgmt), _listener("127.0.0.1", "lo")]
 except OSError as exc:

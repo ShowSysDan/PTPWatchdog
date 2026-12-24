@@ -1,78 +1,55 @@
 """
-PTPWatchdog's own accounts, in its SQLite file. It stands alone on purpose:
-the shared family directory (PostgreSQL) being down must not keep anyone out
-of the box that watches the network. Two kinds: admin (can change things) and
-viewer (can look). Passwords are Werkzeug scrypt hashes.
+Read-only lookups in the shared <AUTH_DB_SCHEMA>.users directory (owned by
+321Theater; PTPWatchdog never writes it).
+
+  is_app_user    may sign in and look: overview, listeners, PTP events
+  is_app_admin   may also change things: network, listeners, settings, and see
+                 who signed in and changed what
+They are independent, as in the sister apps: an admin needs both. An account
+that is locked, or waits for approval, in 321Theater gets nothing.
 """
 from __future__ import annotations
 
-import re
-import secrets
-import time
-
+from flask import current_app
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from app import db
 
-MIN_PASSWORD = 10
-_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
-# Unknown usernames are checked against this, so a miss takes as long as a
-# wrong password (no user enumeration by timing).
-_DUMMY_HASH = generate_password_hash(secrets.token_hex(16))
+# Unknown names are checked against this, so a miss takes as long as a wrong password.
+_DUMMY_HASH = generate_password_hash("__ptpwatchdog_dummy_not_a_password__")
+_FLAGS = ("is_readonly", "is_app_user", "is_app_admin", "is_locked", "pending_approval",
+          "must_change_password")
+_COLS = "id, username, password_hash, display_name, role, " + ", ".join(_FLAGS)
 
 
-def check_password_rules(password: str) -> None:
-    if not MIN_PASSWORD <= len(password) <= 200:
-        raise ValueError("The password must be at least %d characters." % MIN_PASSWORD)
+def _one(column: str, value) -> dict | None:
+    rows = db.query("SELECT %s FROM %s.users WHERE %s = %%s LIMIT 1"
+                    % (_COLS, db.ident(current_app.config["AUTH_DB_SCHEMA"]), column), (value,))
+    if not rows:
+        return None
+    user = rows[0]
+    for key in _FLAGS:
+        user[key] = bool(user[key])
+    user["display_name"] = user["display_name"] or user["username"]
+    return user
 
 
-def users() -> list[dict]:
-    return db.query("SELECT id, username, is_admin, created_at FROM users ORDER BY username")
-
-
-def get(user_id) -> dict | None:
-    rows = db.query("SELECT * FROM users WHERE id = ?", (user_id,))
-    return rows[0] if rows else None
+def by_id(user_id: int) -> dict | None:
+    return _one("id", user_id)
 
 
 def verify(username: str, password: str) -> dict | None:
-    rows = db.query("SELECT * FROM users WHERE username = ?", (username,))
-    ok = check_password_hash(rows[0]["password_hash"] if rows else _DUMMY_HASH, password)
-    return rows[0] if rows and ok else None
+    user = _one("username", username)
+    ok = check_password_hash((user or {}).get("password_hash") or _DUMMY_HASH, password)
+    return user if user and ok else None
 
 
-def create(username: str, password: str, is_admin: bool) -> None:
-    if not _USER_RE.match(username):
-        raise ValueError("A username is 1 to 64 letters, digits or . _ @ -")
-    check_password_rules(password)
-    if db.query("SELECT 1 FROM users WHERE username = ?", (username,)):
-        raise ValueError("There already is a user %s." % username)
-    db.execute("INSERT INTO users (username, password_hash, is_admin, session_stamp, created_at)"
-               " VALUES (?, ?, ?, ?, ?)",
-               (username, generate_password_hash(password), int(is_admin), secrets.token_hex(8), time.time()))
-
-
-def set_password(user_id: int, password: str) -> str:
-    """Also signs the account out everywhere; returns the new session stamp."""
-    check_password_rules(password)
-    stamp = secrets.token_hex(8)
-    db.execute("UPDATE users SET password_hash = ?, session_stamp = ? WHERE id = ?",
-               (generate_password_hash(password), stamp, user_id))
-    return stamp
-
-
-def _keep_one_admin(conn) -> None:
-    if not conn.execute("SELECT 1 FROM users WHERE is_admin = 1").fetchone():
-        raise ValueError("There must be at least one admin.")
-
-
-def set_admin(user_id: int, is_admin: bool) -> None:
-    with db.get_db() as conn:
-        conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(is_admin), user_id))
-        _keep_one_admin(conn)
-
-
-def delete(user_id: int) -> None:
-    with db.get_db() as conn:
-        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
-        _keep_one_admin(conn)
+def denied(user: dict) -> str:
+    """Why this account may not use PTPWatchdog, or ''."""
+    if user["is_locked"]:
+        return "This account is locked. Speak to an administrator of 321Theater."
+    if user["pending_approval"]:
+        return "This account has no approval in 321Theater at this time."
+    if not user["is_app_user"]:
+        return "Your account does not have access to PTPWatchdog. An administrator can give you access in 321Theater."
+    return ""

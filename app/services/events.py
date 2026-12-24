@@ -1,7 +1,8 @@
 """
-The event log in SQLite: every line on the event loggers (syslog_service.py)
-is queued and written by one thread, in batches, so neither packet handling
-nor a request waits for the disk.
+The event log in the database: every line on the event loggers
+(syslog_service.py) is queued and written by one thread, in batches, so neither
+packet handling nor a request waits for it. While the database is down the
+queue holds the first 20,000 lines; syslog and the journal have them all.
 """
 from __future__ import annotations
 
@@ -11,15 +12,19 @@ import re
 import threading
 import time
 
+import psycopg2.errors
+import psycopg2.extras
+
 from app import db
-from app.services import settings
+from app.services import session_service, settings
 from app.services.syslog_service import EVENT_LOGGERS
 
 logger = logging.getLogger("ptpwatchdog.events")
 
 _queue: queue.Queue = queue.Queue(20000)
 _INSERT = ("INSERT INTO events (ts, listener_id, label, level, event, message)"
-           " VALUES (?, (SELECT id FROM listeners WHERE id = ?), ?, ?, ?, ?)")
+           " VALUES %s")
+_ROW = "(%s, (SELECT id FROM listeners WHERE id = %s), %s, %s, %s, %s)"
 
 
 class _QueueToDb(logging.Handler):
@@ -30,6 +35,7 @@ class _QueueToDb(logging.Handler):
         m = re.match(r"event=(\w+)", text)
         event = m.group(1) if m else text.split(" ", 1)[0]
         text = re.sub(r"^event=\w+ ?", "", text) if m else text.partition(" ")[2]
+        text = text.replace("\0", "").encode("utf-8", "replace").decode()    # or PostgreSQL refuses it
         level = "error" if record.levelno >= logging.ERROR else record.levelname.lower()
         try:
             _queue.put_nowait((record.created, getattr(record, "listener_id", None), label,
@@ -39,8 +45,8 @@ class _QueueToDb(logging.Handler):
 
 
 def _write(rows) -> None:
-    with db.get_db() as conn:
-        conn.executemany(_INSERT, rows)
+    with db.get_db() as cur:
+        psycopg2.extras.execute_values(cur, _INSERT, rows, _ROW, page_size=500)
 
 
 def _run() -> None:
@@ -57,18 +63,24 @@ def _run() -> None:
             try:
                 _write(rows)
                 rows, failing = [], False
-            except Exception as exc:           # noqa: BLE001 - disk full, locked, ...
+            except db.DatabaseUnavailable as exc:
                 if not failing:
                     logger.error("can't write the event log: %s (retrying)", exc)
                     failing = True
                 time.sleep(5)
+            except psycopg2.errors.ForeignKeyViolation:
+                pass                           # its listener was just removed: now it becomes NULL
+            except Exception:                  # noqa: BLE001 - these rows will never go in
+                logger.exception("dropped %d lines from the event log", len(rows))
+                rows = []
         if time.monotonic() >= next_prune:
             next_prune = time.monotonic() + 3600
             try:
-                db.execute("DELETE FROM events WHERE ts < ?",
+                db.execute("DELETE FROM events WHERE ts < %s",
                            (time.time() - settings.get("retention_days") * 86400,))
+                session_service.prune_expired()
             except Exception as exc:           # noqa: BLE001
-                logger.error("can't prune the event log: %s", exc)
+                logger.error("can't clear out old events and sessions: %s", exc)
 
 
 _started = False
@@ -98,23 +110,26 @@ INCIDENTS = ("sync_missed", "sequence_reset", "leader_change", "grandmaster_chan
              "sync_lost", "multiple_leaders")
 
 
-def search(listener_id=None, level="", text="", before=None, limit=100) -> list[dict]:
+def search(listener_id=None, level="", text="", before=None, limit=100, audit=True) -> list[dict]:
+    """audit=False leaves out sign-ins and changes, which only admins see."""
     where, params = ["1=1"], []
     if listener_id is not None:
-        where.append("listener_id = ?")
+        where.append("listener_id = %s")
         params.append(listener_id)
     if level == "problems":
         where.append("level IN ('warning', 'error')")
     elif level == "changes":
         where.append("label IS NULL")
+    if not audit:
+        where.append("label IS NOT NULL")
     if text:
         like = "%" + re.sub(r"([\\%_])", r"\\\1", text) + "%"
-        where.append("(event LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\' OR label LIKE ? ESCAPE '\\')")
+        where.append("(event ILIKE %s OR message ILIKE %s OR label ILIKE %s)")
         params += [like] * 3
     if before is not None:
-        where.append("id < ?")
+        where.append("(ts, id) < (SELECT ts, id FROM events WHERE id = %s)")
         params.append(before)
-    return db.query("SELECT * FROM events WHERE %s ORDER BY id DESC LIMIT ?" % " AND ".join(where),
+    return db.query("SELECT * FROM events WHERE %s ORDER BY ts DESC, id DESC LIMIT %%s" % " AND ".join(where),
                     (*params, limit))
 
 
@@ -122,10 +137,9 @@ def hourly_incidents() -> dict:
     """{listener_id: [24 counts, oldest first]}: incidents logged per hour."""
     now = time.time()
     out: dict = {}
-    rows = db.query("SELECT listener_id AS id, CAST((? - ts) / 3600 AS INTEGER) AS ago, COUNT(*) AS n"
-                    " FROM events WHERE ts > ? AND listener_id IS NOT NULL AND event IN (%s)"
-                    " GROUP BY 1, 2" % ",".join("?" * len(INCIDENTS)),
-                    (now, now - 86400, *INCIDENTS))
+    rows = db.query("SELECT listener_id AS id, floor((%s - ts) / 3600)::int AS ago, COUNT(*) AS n"
+                    " FROM events WHERE ts > %s AND listener_id IS NOT NULL AND event = ANY(%s)"
+                    " GROUP BY 1, 2", (now, now - 86400, list(INCIDENTS)))
     for r in rows:
         if 0 <= r["ago"] < 24:
             out.setdefault(r["id"], [0] * 24)[23 - r["ago"]] = r["n"]

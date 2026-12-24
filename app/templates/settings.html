@@ -4,16 +4,16 @@
 {% block content %}
 <section class="page">
   <div class="page-head"><h1>Settings</h1></div>
-  <p class="meta"><span>Changes apply at once, no restart needed.</span></p>
-  {% if syslog_error %}<p class="note">Syslog is failing: {{ syslog_error }}</p>{% endif %}
-  {% if kuma_error %}<p class="note">The overall Uptime Kuma push is failing: {{ kuma_error }}</p>{% endif %}
+  <p class="meta"><span>PTPWatchdog uses a change immediately. A restart is not necessary.</span></p>
+  {% if syslog_error %}<p class="note">PTPWatchdog cannot send to syslog: {{ syslog_error }}</p>{% endif %}
+  {% if kuma_error %}<p class="note">PTPWatchdog cannot send to the overall Uptime Kuma monitor: {{ kuma_error }}</p>{% endif %}
 
   <form method="post" action="{{ url_for('settings.settings_save') }}" class="settings-form">
     {{ csrf() }}
     {% for group, specs in groups %}
     <fieldset>
       <legend>{{ group }}</legend>
-      {% if group == 'Detection' %}<p class="hint">Defaults for every listener. A listener can have its own on its page.</p>{% endif %}
+      {% if group == 'Detection' %}<p class="hint">These are the defaults for all listeners. To set a different value for one listener, open its page.</p>{% endif %}
       {% for s in specs %}
       <div class="field{% if s.key in errors %} bad{% endif %}">
         {% if s.kind == 'bool' %}
@@ -27,7 +27,7 @@
           </select>
           {% elif s.secret %}
           <input id="f-{{ s.key }}" name="{{ s.key }}" type="password" autocomplete="off" maxlength="500"
-                 placeholder="{{ 'set, leave blank to keep' if is_set[s.key] else 'not set' }}">
+                 placeholder="{{ 'set. Type a new URL to replace it' if is_set[s.key] else 'not set' }}">
           {% if is_set[s.key] %}<label class="check"><input type="checkbox" name="{{ s.key }}_clear" value="1"> Remove</label>{% endif %}
           {% elif s.kind in ('int', 'float') %}
           <input id="f-{{ s.key }}" name="{{ s.key }}" type="number" step="{{ '1' if s.kind == 'int' else 'any' }}"
@@ -48,7 +48,13 @@
 
   <form method="post" action="{{ url_for('settings.syslog_test') }}" class="syslog-test">
     {{ csrf() }}<button type="submit" class="quiet">Send a test line to syslog</button>
-    <span class="hint">Uses the saved settings. Save first if you changed them.</span>
+    <span class="hint">This button uses the saved settings. If you changed a setting, save it before the test.</span>
   </form>
+  {% if is_set.kuma_url %}
+  <form method="post" action="{{ url_for('settings.kuma_test') }}" class="syslog-test" data-confirm="Send a test alert to Uptime Kuma? The overall monitor goes down for 15 seconds. Uptime Kuma sends its usual notifications.">
+    {{ csrf() }}<button type="submit" class="quiet">Test the Uptime Kuma alert</button>
+    <span class="hint">This button sets the overall monitor to down for 15 seconds. For a test of one network, open the page of that network.</span>
+  </form>
+  {% endif %}
 </section>
 {% endblock %}

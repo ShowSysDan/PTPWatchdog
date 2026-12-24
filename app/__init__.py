@@ -2,14 +2,16 @@
 PTPWatchdog: PTP clock monitor for Dante / AES67 networks, with the VLAN
 interfaces it listens on. Flask app factory.
 
-Startup order: config -> logging -> database -> settings (syslog) -> event
-writer -> auth hooks -> blueprints -> watcher thread.
+Startup order: config -> logging -> configuration (from the database, or the
+kept copy when it is down) -> event writer -> shared sessions and auth hooks ->
+blueprints -> watcher thread. It starts, and watches, without the database.
 """
 import logging
 import os
 from datetime import datetime
 
-from flask import Flask, jsonify, render_template, request
+import psycopg2
+from flask import Flask, abort, jsonify, render_template, request
 
 from app import db
 from app.__version__ import __version__
@@ -27,19 +29,17 @@ def create_app(config_name: str = "default", overrides: dict | None = None) -> F
     app.config.from_object(cfg)
     app.config.update(overrides or {})
 
-    from app.services import egress, events, netclient, settings, watcher
+    from app.services import egress, events, live, netclient, session_service, settings, watcher
     from app.services.syslog_service import apply_syslog, configure_logging
     configure_logging(app.debug)
     egress.configure(app.config["MGMT_INTERFACE"])
     netclient.configure(app.config["NETD_SOCKET"])
 
-    db.configure(app.config["DATABASE_PATH"])
-    db.migrate()
+    db.configure(app.config["DATABASE_URL"], app.config["DATABASE_SCHEMA"])
+    session_service.init(app)
     settings.on_change(apply_syslog)
-    settings.load(force=True)                 # also turns syslog on
+    live.load_at_start(app.config["STATE_DIR"])        # also turns syslog on
     events.start()
-    if not app.config.get("SECRET_KEY"):
-        app.config["SECRET_KEY"] = settings.flask_secret_key()
     limiter.init_app(app)
 
     from app.routes.auth import auth_bp, init_auth
@@ -51,6 +51,11 @@ def create_app(config_name: str = "default", overrides: dict | None = None) -> F
         app.register_blueprint(bp)
     _register_filters(app)
     _register_errors(app)
+
+    @app.before_request
+    def _no_nul():                             # PostgreSQL can't store or compare it
+        if any("\0" in v for v in [*request.args.values(), *request.form.values(), request.path]):
+            abort(400)
 
     @app.context_processor
     def _globals():
@@ -69,10 +74,10 @@ def create_app(config_name: str = "default", overrides: dict | None = None) -> F
         return resp
 
     if app.config["RUN_WATCHER"]:
-        watcher.start(os.path.join(os.path.dirname(os.path.abspath(app.config["DATABASE_PATH"])),
-                                   "watcher.lock"))
-    logger.info("STARTUP version=%s database=%s management=%s watcher=%s", __version__,
-                app.config["DATABASE_PATH"], app.config["MGMT_INTERFACE"] or "any",
+        watcher.start(os.path.join(app.config["STATE_DIR"], "watcher.lock"))
+        live.start()
+    logger.info("STARTUP version=%s schema=%s management=%s watcher=%s", __version__,
+                app.config["DATABASE_SCHEMA"], app.config["MGMT_INTERFACE"] or "any",
                 "on" if app.config["RUN_WATCHER"] else "off")
     return app
 
@@ -87,12 +92,17 @@ def _register_errors(app):
         if _json():
             return jsonify({"error": "Database unavailable"}), 503
         return render_template("error.html", code=503, title="Database unavailable",
-                               message="PTPWatchdog can't use its database file right now (is the "
-                                       "disk full?). It keeps watching with the settings it has."), 503
+                               message="PTPWatchdog cannot connect to its PostgreSQL database. Thus, you "
+                                       "cannot sign in or make changes. The monitoring, syslog and Uptime "
+                                       "Kuma continue."), 503
+
+    @app.errorhandler(psycopg2.DataError)
+    def _bad_value(exc):                       # e.g. a number too large in an address
+        return render_template("error.html", code=404, title="Not found", message="Not found"), 404
 
     for code, title in ((400, "Bad request"), (403, "No access"), (404, "Not found"),
-                        (405, "Not allowed"), (413, "Too large"), (429, "Too many attempts"),
-                        (500, "Something went wrong")):
+                        (405, "Not allowed"), (409, "Already changed"), (413, "Too large"), (429, "Too many attempts"),
+                        (500, "Internal error")):
         def handler(exc, code=code, title=title):
             msg = title if code in (404, 500) else (getattr(exc, "description", "") or title)
             if _json():

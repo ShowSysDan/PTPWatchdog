@@ -10,7 +10,6 @@ import logging
 import socket
 import threading
 
-from app import db
 from app.__version__ import __version__
 
 logger = logging.getLogger("ptpwatchdog.net")
@@ -41,7 +40,7 @@ def call(op: str, timeout: float = 45, **args):
                 line = fh.readline()
         reply = json.loads(line)
     except (OSError, ValueError) as exc:
-        raise HelperDown("The network helper is not answering (%s). On the server: "
+        raise HelperDown("The network helper does not answer (%s). On the server, do this command: "
                          "sudo systemctl status ptpwatchdog-netd" % (exc or type(exc).__name__)) from exc
     if not reply.get("ok"):
         raise HelperError(reply.get("error") or "unknown error")
@@ -66,13 +65,24 @@ _sync_lock = threading.Lock()
 _acked: list | None = None
 
 
-def sync_listen(force: bool = False) -> None:
+def vlan_remove(name: str) -> None:
+    """The helper also takes the VLAN off its listen list, so what it last
+    acknowledged no longer holds, whatever the outcome."""
+    global _acked
+    try:
+        call("vlan_remove", name=name)
+    finally:
+        with _sync_lock:
+            _acked = None
+
+
+def sync_listen(interfaces, force: bool = False) -> None:
     """Send the interfaces of the enabled listeners to the helper when they
-    changed. Raises HelperError; the watcher calls it again every minute."""
+    changed. interfaces() is asked inside the lock, so the newest list is the
+    last one sent. Raises HelperError; live.py calls it again until it worked."""
     global _acked
     with _sync_lock:
-        wanted = [r["interface"] for r in
-                  db.query("SELECT interface FROM listeners WHERE enabled = 1 ORDER BY interface")]
+        wanted = sorted(interfaces())
         if wanted == _acked and not force:
             return
         _acked = None

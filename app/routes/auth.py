@@ -1,31 +1,37 @@
 """
-Sign-in with PTPWatchdog's own accounts, and the app-wide before_request hooks.
+Sign-in with the family's shared accounts, and the app-wide before_request hooks.
 
-  * The session is a signed cookie holding the user id and the account's
-    session stamp. The account is read on every request, so a deleted account,
-    a removed admin right or a changed password counts at once.
+  * A session may have been made by a sister app, so the flags in it are never
+    trusted. PTPWatchdog keeps its own verdict in the session, and reads the
+    account again when that is missing, someone else's or 5 minutes old, and
+    for every change (anything but a GET).
+  * is_app_user lets an account look, is_app_admin also change things
+    (services/auth_service.py). An account without access gets a page saying
+    so and stays signed in to the other apps.
+  * The shared tables can't be read: 503, never "signed out" or "let in".
   * Every POST carries the session's CSRF token (hidden form field, or the
     X-CSRF-Token header).
-  * There is no "first visitor becomes admin" page: this app can change the
-    machine's network. The first admin is made on the server (install.sh, or
-    manage.py create-admin).
 """
 from __future__ import annotations
 
 import logging
 import secrets
+import time
 from functools import wraps
 
 from flask import (Blueprint, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
+from app.db import DatabaseUnavailable
 from app.extensions import limiter
-from app.services import auth_service
+from app.services import auth_service, session_service
+from app.services.session_service import VERDICT_KEY
 
 auth_bp = Blueprint("auth", __name__)
 audit = logging.getLogger("ptpwatchdog.audit")
 
-_PUBLIC_ENDPOINTS = frozenset({"auth.login", "auth.login_post", "main.healthz", "static"})
+_PUBLIC_ENDPOINTS = frozenset({"auth.login", "auth.login_post", "auth.logout", "main.healthz", "static"})
+RECHECK_S = 300
 
 
 def _wants_json() -> bool:
@@ -53,14 +59,42 @@ def actor() -> str:
     return (g.get("user") or {}).get("username", "-")
 
 
+def is_admin() -> bool:
+    return bool((g.get("user") or {}).get("is_admin"))
+
+
 def admin_required(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
-        if not g.user["is_admin"]:
+        if not is_admin():
             audit.warning("DENIED action=%s actor=%s reason=not_admin", request.endpoint, actor())
-            abort(403, "Only an admin can do this.")
+            abort(403, "Only a PTPWatchdog admin can do this.")
         return f(*args, **kwargs)
     return wrapper
+
+
+def _verdict(user: dict) -> dict:
+    return {"uid": user["id"], "at": time.time(), "username": user["username"],
+            "name": user["display_name"], "denied": auth_service.denied(user),
+            "admin": user["is_app_admin"], "must_change_password": user["must_change_password"]}
+
+
+def _current(fresh: bool = False) -> dict | None:
+    """Our verdict on the signed-in account, or None when nobody is signed in."""
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    v = session.get(VERDICT_KEY)
+    if (not fresh and isinstance(v, dict) and v.get("uid") == uid
+            and 0 <= time.time() - v.get("at", 0) < RECHECK_S):
+        return v
+    user = auth_service.by_id(uid)
+    if user is None:                            # the account was deleted
+        session_service.restart(session)
+        return None
+    v = _verdict(user)
+    session[VERDICT_KEY] = v
+    return v
 
 
 def init_auth(app) -> None:
@@ -68,17 +102,23 @@ def init_auth(app) -> None:
     @app.before_request
     def _check_login():
         g.user = None
-        uid = session.get("uid")
-        if uid is not None:
-            user = auth_service.get(uid)
-            if user and secrets.compare_digest(user["session_stamp"], session.get("stamp", "")):
-                g.user = user
-        if g.user or (request.endpoint or "") in _PUBLIC_ENDPOINTS:
+        if getattr(session, "unavailable", ""):
+            raise DatabaseUnavailable(session.unavailable)
+        if (request.endpoint or "") in _PUBLIC_ENDPOINTS:
             return None
-        if _wants_json():
-            return jsonify({"error": "Sign-in required"}), 401
-        return redirect(url_for("auth.login", next=request.full_path.rstrip("?")
-                                if request.method == "GET" else None))
+        v = _current(fresh=request.method not in ("GET", "HEAD", "OPTIONS"))
+        if v is None:
+            if _wants_json():
+                return jsonify({"error": "Sign-in required"}), 401
+            return redirect(url_for("auth.login", next=request.full_path.rstrip("?")
+                                    if request.method == "GET" else None))
+        if v["denied"]:
+            if _wants_json():
+                return jsonify({"error": v["denied"]}), 403
+            return render_template("login.html", denied=v["denied"]), 403
+        g.user = {"username": v["username"], "name": v["name"], "is_admin": bool(v["admin"]),
+                  "must_change_password": v["must_change_password"]}
+        return None
 
     @app.before_request
     def _csrf_check():
@@ -86,36 +126,24 @@ def init_auth(app) -> None:
             return None
         sent = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token") or ""
         expected = session.get("_csrf_token") or ""
-        if expected and secrets.compare_digest(sent.encode(), expected.encode()):
+        if expected and secrets.compare_digest(sent.encode("utf-8", "replace"), expected.encode()):
             return None
         if request.endpoint == "auth.login_post":
-            flash("The sign-in form expired. Please try again.", "error")
+            flash("The sign-in form was open too long. Sign in again.", "error")
             return redirect(url_for("auth.login"))
-        abort(400, "The form expired. Go back, reload the page and try again.")
+        abort(400, "The page was open too long. Go back, reload the page and try again.")
 
     @app.context_processor
     def _inject_auth():
-        return {"user": g.get("user"), "csrf_token": csrf_token,
-                "can_manage": bool((g.get("user") or {}).get("is_admin"))}
+        return {"user": g.get("user"), "csrf_token": csrf_token, "can_manage": is_admin()}
 
-
-def _sign_in(user: dict, stamp: str | None = None) -> None:
-    session.clear()
-    session.permanent = True
-    session["uid"] = user["id"]
-    session["stamp"] = stamp or user["session_stamp"]
-    session["_csrf_token"] = secrets.token_hex(32)
-
-
-# ---- sign in and out ---------------------------------------------------------------
 
 @auth_bp.get("/login")
 @limiter.limit("60 per minute")
 def login():
-    if g.user:
+    if _current():
         return redirect(url_for("main.dashboard"))
-    return render_template("login.html", next=safe_next(request.args.get("next", "")),
-                           no_users=not auth_service.users())
+    return render_template("login.html", next=safe_next(request.args.get("next", "")))
 
 
 @auth_bp.post("/login")
@@ -124,81 +152,33 @@ def login_post():
     username = request.form.get("username", "").strip()
     next_url = safe_next(request.form.get("next", ""))
     user = auth_service.verify(username, request.form.get("password", ""))
-    if not user:
-        audit.warning("LOGIN_FAIL user=%r ip=%s", username[:64], request.remote_addr)
-        flash("Invalid username or password.", "error")
-        return render_template("login.html", next=next_url, no_users=not auth_service.users()), 401
-    _sign_in(user)
-    audit.info("LOGIN user=%s ip=%s", user["username"], request.remote_addr)
+    denied = auth_service.denied(user) if user else ""
+    if not user or denied:
+        audit.warning("LOGIN_%s user=%r ip=%s", "DENIED" if denied else "FAIL", username[:64],
+                      request.remote_addr)
+        flash(denied or "The username or the password is incorrect.", "error")
+        return render_template("login.html", next=next_url), 403 if denied else 401
+    session_service.restart(session)
+    session.permanent = True
+    role = user["role"] or "user"
+    # What the sister apps read from the shared session: the role under both names.
+    # Not _role_checked_at: without it, 321Theater reads its other flags (document
+    # viewer, ...) at the first request, not up to 5 minutes later.
+    session.update(user_id=user["id"], username=user["username"], display_name=user["display_name"],
+                   role=role, user_role=role, is_readonly=user["is_readonly"],
+                   is_app_user=user["is_app_user"], is_app_admin=user["is_app_admin"],
+                   must_change_password=user["must_change_password"],
+                   _csrf_token=secrets.token_hex(32))
+    session[VERDICT_KEY] = _verdict(user)
+    audit.info("LOGIN user=%r ip=%s admin=%s", user["username"], request.remote_addr, user["is_app_admin"])
     return redirect(next_url or url_for("main.dashboard"))
 
 
 @auth_bp.post("/logout")
 def logout():
-    audit.info("LOGOUT user=%s", actor())
-    session.clear()
-    flash("You are signed out.", "info")
+    name = session.get("username")
+    session_service.restart(session)
+    if name:
+        audit.info("LOGOUT user=%r", name)
+    flash("You are signed out of PTPWatchdog and the other applications.", "info")
     return redirect(url_for("auth.login"))
-
-
-# ---- accounts ------------------------------------------------------------------------
-
-@auth_bp.get("/account")
-def account():
-    return render_template("account.html", users=auth_service.users() if g.user["is_admin"] else [],
-                           min_password=auth_service.MIN_PASSWORD)
-
-
-@auth_bp.post("/account/password")
-@limiter.limit("15 per minute")
-def change_password():
-    if not auth_service.verify(g.user["username"], request.form.get("current", "")):
-        flash("Your current password is not right.", "error")
-    elif request.form.get("new", "") != request.form.get("again", ""):
-        flash("The two new passwords did not match.", "error")
-    else:
-        try:
-            stamp = auth_service.set_password(g.user["id"], request.form.get("new", ""))
-        except ValueError as exc:
-            flash(str(exc), "error")
-        else:
-            _sign_in(g.user, stamp)
-            audit.info("PASSWORD_CHANGE user=%s actor=%s", actor(), actor())
-            flash("Password changed. Any other browser signed in as you is signed out.", "info")
-    return redirect(url_for("auth.account"))
-
-
-@auth_bp.post("/users/add")
-@admin_required
-def user_add():
-    name = request.form.get("username", "").strip()
-    is_admin = bool(request.form.get("is_admin"))
-    try:
-        auth_service.create(name, request.form.get("password", ""), is_admin)
-    except ValueError as exc:
-        flash(str(exc), "error")
-    else:
-        audit.info("USER_ADD user=%s admin=%s actor=%s", name, is_admin, actor())
-        flash("Added %s." % name, "info")
-    return redirect(url_for("auth.account"))
-
-
-@auth_bp.post("/users/<int:user_id>/<any(admin, viewer, password, remove):action>")
-@admin_required
-def user_change(user_id, action):
-    target = auth_service.get(user_id) or abort(404)
-    try:
-        if action == "password":
-            stamp = auth_service.set_password(user_id, request.form.get("password", ""))
-            if user_id == g.user["id"]:
-                _sign_in(g.user, stamp)
-        elif action == "remove":
-            auth_service.delete(user_id)
-        else:
-            auth_service.set_admin(user_id, action == "admin")
-    except ValueError as exc:
-        flash(str(exc), "error")
-    else:
-        audit.info("USER_%s user=%s actor=%s", action.upper(), target["username"], actor())
-        flash("Done: %s." % target["username"], "info")
-    return redirect(url_for("auth.account"))

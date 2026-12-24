@@ -192,13 +192,13 @@ def test_addresses_in_use_are_never_taken(netd, daemon, sys_):
     (dict(parent="eth0", vlan_id=True, mode="none"), "1 to 4094"),
     (dict(parent="eth0", vlan_id="10", mode="none"), "1 to 4094"),
     (dict(parent="nope", vlan_id=5, mode="none"), "no interface"),
-    (dict(parent="lo", vlan_id=5, mode="none"), "can't carry"),
+    (dict(parent="lo", vlan_id=5, mode="none"), "cannot have VLANs"),
     (dict(parent="eth0; reboot", vlan_id=5, mode="none"), "not an interface name"),
     (dict(parent="-d", vlan_id=5, mode="none"), "not an interface name"),
     (dict(parent="eth0", vlan_id=5, mode="dhcp"), "address mode"),
     (dict(parent="eth0", vlan_id=5, mode="static", address="10.0.0.0/24"), "network or broadcast"),
-    (dict(parent="eth0", vlan_id=5, mode="static", address="10.0.0.9"), "look like"),
-    (dict(parent="eth0", vlan_id=5, mode="static", address="10.0.0.5/24"), "already this machine's"),
+    (dict(parent="eth0", vlan_id=5, mode="static", address="10.0.0.9"), "in this format"),
+    (dict(parent="eth0", vlan_id=5, mode="static", address="10.0.0.5/24"), "is the address of this machine"),
 ])
 def test_bad_vlan_requests(daemon, sys_, req, words):
     r = ask(daemon, "vlan_add", **req)
@@ -208,11 +208,11 @@ def test_bad_vlan_requests(daemon, sys_, req, words):
 
 def test_interfaces_of_others_are_left_alone(daemon, sys_):
     sys_.run(["ip", "link", "add", "link", "eth0", "name", "eth0.20", "type", "vlan", "id", "20"])
-    assert "already exists" in ask(daemon, "vlan_add", parent="eth0", vlan_id=20, mode="none")["error"]
+    assert "has the interface" in ask(daemon, "vlan_add", parent="eth0", vlan_id=20, mode="none")["error"]
     assert not ask(daemon, "vlan_remove", name="eth0.20")["ok"]
     assert "eth0.20" in sys_.links
-    assert ask(daemon, "nonsense") == {"ok": False, "error": "unknown request"}
-    assert ask(daemon, 5) == {"ok": False, "error": "unknown request"}
+    assert ask(daemon, "nonsense") == {"ok": False, "error": "the request is not known"}
+    assert ask(daemon, 5) == {"ok": False, "error": "the request is not known"}
 
 
 INTERFACES = """source {dir}/interfaces.d/*
@@ -317,15 +317,15 @@ def test_bad_management_requests(netd, daemon, sys_, ifupdown, monkeypatch, kw, 
 
 def test_management_address_in_use(netd, daemon, sys_, ifupdown, monkeypatch):
     sys_.used = {"10.0.0.7": "aa:bb"}
-    assert "already used by aa:bb" in change(netd, daemon, monkeypatch)["error"]
+    assert "in use by aa:bb" in change(netd, daemon, monkeypatch)["error"]
 
 
 def test_management_not_editable(netd, daemon, sys_, ifupdown, monkeypatch):
     (ifupdown / "interfaces").write_text("iface eth0 inet static\n address 1.2.3.4/24\n"
                                          "iface eth0 inet static\n address 1.2.3.5/24\n")
-    assert "by hand" in change(netd, daemon, monkeypatch)["error"]
+    assert "with an editor" in change(netd, daemon, monkeypatch)["error"]
     (ifupdown / "interfaces").write_text("")
-    assert "Can't change" in change(netd, daemon, monkeypatch)["error"]
+    assert "cannot change" in change(netd, daemon, monkeypatch)["error"]
 
 
 def test_vlan_names(netd):
@@ -413,7 +413,7 @@ def test_interface_always_comes_back_up(netd, daemon, sys_, ifupdown, monkeypatc
         sys_.calls.clear()
         run_loop_once(daemon)
         assert "ifup --force eth0" in sys_.calls and daemon.cfg["pending"]
-        assert "Still putting" in daemon.last_mgmt_result
+        assert "tries to set" in daemon.last_mgmt_result
     monkeypatch.setattr(netd, "write_file", real)
     run_loop_once(daemon)
     assert (ifupdown / "interfaces").read_text() == before and daemon.cfg["pending"] is None

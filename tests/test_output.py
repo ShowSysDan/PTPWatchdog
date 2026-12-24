@@ -128,3 +128,39 @@ def test_syslog_stops_even_with_a_full_queue(monkeypatch):
                 raise queue.Full
     _finish(Listener(), types.SimpleNamespace(close=lambda: calls.append("close")))
     assert calls == ["stop"] * 3 + ["close"]
+
+
+def test_kuma_test_alert_goes_down_then_back(monkeypatch):
+    from app.services import kuma
+    sent = []
+    monkeypatch.setattr(kuma, "TEST_S", 0.3)
+    n = kuma.KumaNotifier("http://kuma/api/push/x", 60, False, "Main")
+    monkeypatch.setattr(n, "_send", lambda status, msg: sent.append((status, msg)))
+    n.update("up", "fine")
+    n.start()
+    try:
+        _until(lambda: sent == [("up", "fine")])
+        assert n.test() == "" and "in progress" in n.test()
+        assert sent[1][0] == "down" and "TEST" in sent[1][1]
+        _until(lambda: len(sent) == 3)
+        assert sent[2] == ("up", "fine")
+        n.update(None, "")                         # nothing watched: the test still ends
+        n.test()
+        _until(lambda: len(sent) == 5)
+        assert sent[3][0] == "down" and sent[4][0] == "up"
+
+        def refuse(status, msg):
+            raise OSError("HTTP 404")
+        monkeypatch.setattr(n, "_send", refuse)
+        assert "404" in n.test()
+    finally:
+        n.stop()
+
+
+def _until(ok):
+    import time
+    for _ in range(100):
+        if ok():
+            return
+        time.sleep(0.05)
+    raise AssertionError("timed out")

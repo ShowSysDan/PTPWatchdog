@@ -1,10 +1,13 @@
 """
-Everything this app sends (syslog, Uptime Kuma) leaves through the management
-interface, enforced per socket with SO_BINDTODEVICE and not left to routing.
+Everything this app sends (syslog, Uptime Kuma, PostgreSQL) leaves through the
+management interface, enforced per socket with SO_BINDTODEVICE and not left to
+routing.
 """
 from __future__ import annotations
 
 import http.client
+import ipaddress
+import os
 import socket
 import ssl
 import urllib.parse
@@ -21,6 +24,20 @@ def tie(sock: socket.socket) -> None:
     """Restrict a socket to the management interface."""
     if _interface:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, _interface.encode())
+
+
+def tie_fd(fd: int) -> None:
+    """The same for a connection a library made (PostgreSQL's): it is tied right
+    after connecting. Until then routing decides, and no VLAN has a route, nor
+    does the firewall let anything out there. One that stays on this machine is
+    left alone."""
+    with socket.socket(fileno=os.dup(fd)) as sock:
+        if sock.family == socket.AF_UNIX:
+            return
+        peer = sock.getpeername()[0].split("%")[0]
+        if peer == sock.getsockname()[0] or ipaddress.ip_address(peer).is_loopback:
+            return
+        tie(sock)
 
 
 def connect(address, timeout) -> socket.socket:

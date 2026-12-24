@@ -1,6 +1,7 @@
 """
 The watcher: one thread that owns every PTP socket and feeds the engine
-(ptp.py). It follows the listeners table: call reload() after changing it.
+(ptp.py). It takes its listeners from memory (live.py) and never waits for the
+database, the disk or the network helper: reload() tells it they changed.
 
 Per listener, two UDP sockets (ports 319 and 320) tied to its interface and
 joined to the PTP multicast groups there. A missing interface, or one that
@@ -21,8 +22,7 @@ import threading
 import time
 import types
 
-from app import db
-from app.services import netclient, ptp, settings
+from app.services import live, ptp, settings
 from app.services.kuma import KumaNotifier
 
 logger = logging.getLogger("ptpwatchdog.watcher")
@@ -136,7 +136,7 @@ class Watcher(threading.Thread):
     # ---- called from other threads -------------------------------------------
 
     def reload(self) -> None:
-        """Pick up changes to the listeners table or the settings."""
+        """Pick up changes to the listeners or the settings."""
         self._reload.set()
         try:
             os.write(self._wake_w, b"x")
@@ -161,8 +161,9 @@ class Watcher(threading.Thread):
         return types.SimpleNamespace(**cfg)
 
     def _load(self) -> None:
-        rows = db.query("SELECT * FROM listeners WHERE enabled = 1 ORDER BY id")
-        values = settings.load()
+        rows, values = live.current()
+        if rows is None:                       # not known yet: the database was never reached
+            return
         wanted = {r["id"]: r for r in rows}
         for lid, lst in list(self.listeners.items()):
             if lid not in wanted or wanted[lid]["interface"] != lst.interface:
@@ -225,7 +226,7 @@ class Watcher(threading.Thread):
         if lst.socks and index != lst.ifindex:
             self._close(lst)
         if index is None:
-            lst.problem = "interface %s does not exist" % lst.interface
+            lst.problem = "there is no interface %s" % lst.interface
             return
         if not lst.socks:
             try:
@@ -236,15 +237,15 @@ class Watcher(threading.Thread):
                 lst.ifindex = index
             except OSError as exc:
                 self._close(lst)
-                hint = " (needs CAP_NET_BIND_SERVICE)" if exc.errno in (errno.EACCES, errno.EPERM) else ""
-                lst.problem = "can't listen on %s: %s%s" % (lst.interface, exc.strerror or exc, hint)
+                hint = " (CAP_NET_BIND_SERVICE is necessary)" if exc.errno in (errno.EACCES, errno.EPERM) else ""
+                lst.problem = "cannot listen on %s: %s%s" % (lst.interface, exc.strerror or exc, hint)
                 return
         lst.problem = "" if _carrier(lst.interface) else "no link on %s" % lst.interface
 
     # ---- the loop ----------------------------------------------------------------
 
     def _take_lock(self):
-        """One watcher per database, whoever else starts one."""
+        """One watcher on this machine, whoever else starts one."""
         fh = open(self.lock_path, "w")
         said = False
         while True:
@@ -259,7 +260,7 @@ class Watcher(threading.Thread):
 
     def run(self) -> None:
         self._lock_fh = self._take_lock()
-        next_tick = next_check = next_sync = next_snap = 0.0
+        next_tick = next_check = next_snap = 0.0
         while True:
             try:
                 ready = self.sel.select(timeout=TICK_S)
@@ -267,12 +268,7 @@ class Watcher(threading.Thread):
                 self._read(ready, now)
                 if self._reload.is_set():
                     self._reload.clear()
-                    try:
-                        self._load()
-                    except db.DatabaseUnavailable as exc:
-                        logger.error("can't read the listeners: %s (retrying)", exc)
-                        self._reload.set()
-                        time.sleep(1)
+                    self._load()
                     next_check = next_snap = 0.0
                 if now >= next_check:
                     next_check = now + RECHECK_S
@@ -284,19 +280,9 @@ class Watcher(threading.Thread):
                 if now >= next_snap:
                     next_snap = now + 1.0
                     self._snapshot = {i: self._describe(lst, now) for i, lst in self.listeners.items()}
-                if now >= next_sync:
-                    next_sync = now + 60
-                    threading.Thread(target=self._sync, daemon=True, name="listen-sync").start()
             except Exception:                  # noqa: BLE001 - never stop watching
                 logger.exception("watcher error")
                 time.sleep(1)
-
-    @staticmethod
-    def _sync() -> None:
-        try:
-            netclient.sync_listen()
-        except (netclient.HelperError, db.DatabaseUnavailable) as exc:
-            logger.warning("firewall rules for the listeners not confirmed: %s", exc)
 
     def _read(self, ready, now: float) -> None:
         for key, _ in ready:
@@ -368,6 +354,16 @@ def snapshot() -> dict:
 
 def healthy() -> bool:
     return bool(_watcher and _watcher.healthy())
+
+
+def test_kuma(listener_id: int | None) -> str:
+    """Send a test alert to a listener's monitor, or (None) the overall one."""
+    if _watcher:
+        lst = _watcher.listeners.get(listener_id)
+        kuma = _watcher.overall if listener_id is None else lst and lst.kuma
+        if kuma:
+            return kuma.test()
+    return "there is no active push URL. Make sure that a URL is saved, the listener is not paused, and the watcher operates"
 
 
 def overall_kuma_error() -> str:

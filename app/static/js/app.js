@@ -68,7 +68,7 @@
         document.title = doc.title;
         say("Live, updated " + new Date().toLocaleTimeString());
       })
-      .catch(function () { say("Live updates paused: PTPWatchdog is not answering. Retrying.", true); })
+      .catch(function () { say("PTPWatchdog does not answer. This page tries again.", true); })
       .then(function () { busy = false; });
   }
 

@@ -17,7 +17,14 @@
       <p class="flash flash-{{ category }}" role="status">{{ message }}</p>
       {% endfor %}
     {% endwith %}
-    {% if no_users %}<p class="note">There are no accounts yet. On the server, run <code>sudo bash install.sh</code> to make the first one.</p>{% endif %}
+    {% if denied %}
+    <p class="note">{{ denied }}</p>
+    <form method="post" action="{{ url_for('auth.logout') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit">Sign out</button>
+    </form>
+    <p class="hint">This button also signs you out of the other applications.</p>
+    {% else %}
     <form class="login-form" method="post" action="{{ url_for('auth.login_post') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="next" value="{{ next }}">
@@ -25,6 +32,8 @@
       <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">Sign in</button>
     </form>
+    <p class="hint">Use your 321Theater account.</p>
+    {% endif %}
     <p class="hint">v{{ version }}</p>
   </main>
 </body>

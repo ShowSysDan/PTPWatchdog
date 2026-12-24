@@ -12,13 +12,13 @@
     <label>Show
       <select name="level"><option value="">Everything</option>
         <option value="problems"{% if level == 'problems' %} selected{% endif %}>Problems only</option>
-        <option value="changes"{% if level == 'changes' %} selected{% endif %}>Sign-ins and changes</option></select></label>
+        {% if can_manage %}<option value="changes"{% if level == 'changes' %} selected{% endif %}>Sign-ins and changes</option>{% endif %}</select></label>
     <label>Text
       <input name="q" value="{{ q }}" maxlength="100" placeholder="address, clock ID, event"></label>
     <button type="submit">Filter</button>
   </form>
   <div data-live-region="events">
-  {% if rows %}{{ event_table(rows) }}{% else %}<p class="empty">No events match.</p>{% endif %}
+  {% if rows %}{{ event_table(rows) }}{% else %}<p class="empty">There are no events for these filters.</p>{% endif %}
   <p class="pager">
     {% if before %}<a href="{{ url_for('main.events_page', listener=listener, level=level or none, q=q or none) }}">Newest</a>{% endif %}
     {% if more %}<a href="{{ url_for('main.events_page', listener=listener, level=level or none, q=q or none, before=more) }}">Older</a>{% endif %}

@@ -4,12 +4,12 @@
 <section class="page">
   {% if new_url %}
   <div class="page-head"><h1>Changing the management address</h1></div>
-  <p class="lede">In a few seconds this page stops working. Open the new address, sign in and choose <strong>Keep the new address</strong>.</p>
+  <p class="lede">This page stops in some seconds. Open the new address and sign in. Then click <strong>Keep the new address</strong>.</p>
   <p><a href="{{ new_url }}">{{ new_url }}</a></p>
-  <p>If you don't do that within {{ (seconds / 60)|round|int }} minutes, the old settings come back and this address works again.</p>
+  <p>If you do not click the button in less than {{ (seconds / 60)|round|int }} minutes, the previous settings come back. You can then use this address again.</p>
   {% else %}
   <div class="page-head"><h1>Going back</h1></div>
-  <p class="lede">The old address is being put back. Use that one from now on.</p>
+  <p class="lede">PTPWatchdog sets the previous address again. Use that address.</p>
   {% endif %}
 </section>
 {% endblock %}

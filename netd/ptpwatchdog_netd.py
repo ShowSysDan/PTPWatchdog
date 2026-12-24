@@ -25,7 +25,7 @@ An interface or rule it did not create is never changed or removed, with one
 exception: an untagged UFW rule for exactly the same interface and port as one
 of ours, because UFW can't hold both.
 
-install.sh copies this file, root-owned, to /usr/local/lib/ptpwatchdog/.
+update.sh copies this file, root-owned, to /usr/local/lib/ptpwatchdog/.
 Standard library only, Python 3.9+.
 
   ptpwatchdog_netd.py configure --mgmt enp1s0 --client-user dan ...
@@ -55,7 +55,7 @@ import tempfile
 import threading
 import time
 
-VERSION = "1.0.0"                 # same as app/__version__.py (a test checks)
+VERSION = "2.0.0"                 # same as app/__version__.py (a test checks)
 
 CONFIG = os.environ.get("PTPW_NETD_CONFIG", "/etc/ptpwatchdog/network.json")
 SOCKET = os.environ.get("PTPW_NETD_SOCKET", "/run/ptpwatchdog/netd.sock")
@@ -105,12 +105,12 @@ def run(argv, timeout=20, check=True):
         except FileNotFoundError:
             raise NetError("%s is not installed" % argv[0])
         except subprocess.TimeoutExpired:
-            raise NetError("%s did not finish within %d s" % (argv[0], timeout))
+            raise NetError("%s did not complete in %d seconds" % (argv[0], timeout))
         out.seek(0)
         text = out.read(1_000_000).decode("utf-8", "replace")
     if check and code != 0:
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        raise NetError("%s failed: %s" % (" ".join(argv[:3]),
+        raise NetError("%s was not successful: %s" % (" ".join(argv[:3]),
                                           (lines[-1] if lines else "exit code %d" % code)[:300]))
     return text if check else (code, text)
 
@@ -166,11 +166,11 @@ def valid_static(text):
             raise ValueError
         addr = ipaddress.IPv4Interface(text.strip())
     except ValueError:
-        raise NetError("The address must look like 192.168.10.5/24")
+        raise NetError("Write the address in this format: 192.168.10.5/24")
     net = addr.network
     if (addr.ip.is_multicast or addr.ip.is_loopback or addr.ip.is_unspecified or addr.ip.is_reserved
             or not 8 <= net.prefixlen <= 30):
-        raise NetError("%s can't be used as a host address (prefix /8 to /30)" % addr)
+        raise NetError("%s is not a usable host address (the prefix must be /8 to /30)" % addr)
     if addr.ip in (net.network_address, net.broadcast_address):
         raise NetError("%s is the network or broadcast address of %s" % (addr.ip, net))
     return str(addr)
@@ -295,12 +295,12 @@ class Ifupdown:
     def why_not_editable(self):
         hits = self._find()
         if len(hits) != 1:
-            return "%s has %d IPv4 entries for %s; edit it by hand" % (INTERFACES, len(hits), self.iface)
+            return "%s has %d IPv4 entries for %s. To correct this, change it with an editor" % (INTERFACES, len(hits), self.iface)
         path, lines, start, end = hits[0]
         if any(ln.rstrip().endswith("\\") for ln in lines[start:end]):
-            return "the entry for %s in %s uses line continuations; edit it by hand" % (self.iface, path)
+            return "the entry for %s in %s continues on more than one line. To correct this, change it with an editor" % (self.iface, path)
         if self.method() not in ("dhcp", "static"):
-            return "%s uses method %r in %s; edit it by hand" % (self.iface, self.method(), path)
+            return "%s uses the method %r in %s. To correct this, change it with an editor" % (self.iface, self.method(), path)
         return None
 
     def backup(self):
@@ -549,7 +549,7 @@ def ufw_sync(cfg):
         for tag in gone:
             _ufw_delete(tag)
     if changed and not _same_rules(want, ufw_added()[0]):
-        raise NetError("UFW did not take all the rules; check: sudo ufw show added")
+        raise NetError("UFW did not accept all the rules. To see them, do: sudo ufw show added")
     return changed
 
 
@@ -717,7 +717,7 @@ class Netd:
         for v in self.cfg["vlans"]:
             if v["name"] == name:
                 return v
-        raise NetError("%r is not a VLAN that PTPWatchdog manages" % (name,))
+        raise NetError("%r is not a VLAN of PTPWatchdog" % (name,))
 
     @staticmethod
     def _is_ours(link, v):
@@ -755,7 +755,7 @@ class Netd:
         name, now = v["name"], time.monotonic()
         all_links = links()
         if v["parent"] not in all_links:
-            return "error", "%s does not exist" % v["parent"]
+            return "error", "there is no interface %s" % v["parent"]
         if name not in all_links:
             fence_sync([x["name"] for x in self.cfg["vlans"] if x["name"] != name] + [name])
             self._create_link(v)
@@ -767,7 +767,7 @@ class Netd:
                 run(["nmcli", "device", "set", name, "managed", "no"], check=False)
             all_links = links()
         elif not self._is_ours(all_links[name], v):
-            return "error", "an interface named %s already exists and is something else" % name
+            return "error", "there is a different interface with the name %s" % name
         rp_filter_per_interface()              # first: it also raises this one's
         self._sysctls(name)
         if "UP" not in all_links[v["parent"]].get("flags", []):
@@ -809,13 +809,13 @@ class Netd:
                      else [c + "/16" for c in linklocal_candidates(name)]):
             other = arp_probe(name, addr.split("/")[0])
             if other:
-                detail = "%s is already used by %s" % (addr.split("/")[0], other)
+                detail = "%s is in use by %s" % (addr.split("/")[0], other)
                 log.warning("%s: %s", name, detail)
                 continue
             ip("address", "add", addr, "brd", "+", "dev", name, "noprefixroute")
             log.info("%s: address %s", name, addr)
             return "ok", addr
-        return "conflict", detail + "; listening without an address"
+        return "conflict", detail + ", listening without an address"
 
     def reconcile(self):
         """Put every VLAN and firewall rule back the way it should be."""
@@ -833,7 +833,7 @@ class Netd:
     def _firewall(self):
         try:
             if which("ufw") is None:
-                raise NetError("UFW is not installed; run install.sh")
+                raise NetError("UFW is not installed. On the server, do: sudo bash install.sh")
             changed = fence_sync([v["name"] for v in self.cfg["vlans"]])
             if self.cfg["mgmt"] and ufw_sync(self.cfg) or changed:
                 log.info("firewall rules updated")
@@ -849,10 +849,10 @@ class Netd:
         host = address.split("/")[0]
         for name, link in links().items():
             if name != but and host in [a.split("/")[0] for a in ipv4_of(link)]:
-                raise NetError("%s is already this machine's address on %s" % (host, name))
+                raise NetError("%s is the address of this machine on %s" % (host, name))
         for v in self.cfg["vlans"]:
             if v["name"] != but and (v["address"] or "").split("/")[0] == host:
-                raise NetError("%s is already set on %s" % (host, v["name"]))
+                raise NetError("%s is the address of %s" % (host, v["name"]))
 
     @staticmethod
     def _mode(req):
@@ -868,29 +868,29 @@ class Netd:
         mode, address = self._mode(req)
         with self.lock:
             if len(self.cfg["vlans"]) >= MAX_VLANS:
-                raise NetError("At most %d VLANs" % MAX_VLANS)
+                raise NetError("The maximum is %d VLANs" % MAX_VLANS)
             now = links()
             if parent not in now:
                 raise NetError("There is no interface %s" % parent)
             if not can_carry_vlans(now[parent]):
-                raise NetError("%s can't carry VLANs (it must be a wired Ethernet port)" % parent)
+                raise NetError("%s cannot have VLANs. Select a wired Ethernet port" % parent)
             name = vlan_name(parent, vid)
             for other, link in now.items():
                 if other == name or vlan_info(link) == {"parent": parent, "vlan_id": vid}:
-                    raise NetError("VLAN %d on %s already exists as %s" % (vid, parent, other))
+                    raise NetError("VLAN %d on %s has the interface %s at this time" % (vid, parent, other))
             if any(v["name"] == name or (v["parent"], v["vlan_id"]) == (parent, vid)
                    for v in self.cfg["vlans"]):
-                raise NetError("VLAN %d on %s is already on the list" % (vid, parent))
+                raise NetError("VLAN %d on %s is in the list" % (vid, parent))
             if address:
                 self._check_free_address(address)
             v = {"parent": parent, "vlan_id": vid, "name": name, "mode": mode, "address": address}
             try:
                 state, detail = self._ensure(v)
                 if state in ("error", "conflict"):
-                    raise NetError(detail.replace("; listening without an address", ""))
+                    raise NetError(detail.replace(", listening without an address", ""))
             except (NetError, OSError) as exc:
                 self._drop_link(v)
-                raise NetError("Could not add VLAN %d: %s" % (vid, exc))
+                raise NetError("VLAN %d is not added: %s" % (vid, exc))
             self.cfg["vlans"].append(v)
             self.vlan_state[name] = {"state": state, "detail": detail}
             self.save()
@@ -917,13 +917,13 @@ class Netd:
             try:
                 state, detail = self._ensure(v)
                 if state in ("error", "conflict"):
-                    raise NetError(detail.replace("; listening without an address", ""))
+                    raise NetError(detail.replace(", listening without an address", ""))
             except (NetError, OSError) as exc:
                 v.clear()
                 v.update(old)
                 self.next_check.pop(v["name"], None)
                 self.reconcile()
-                raise NetError("Not changed: %s" % exc)
+                raise NetError("The VLAN is not changed: %s" % exc)
             self.vlan_state[v["name"]] = {"state": state, "detail": detail}
             self.save()
             log.info("VLAN changed: %s", v)
@@ -969,25 +969,25 @@ class Netd:
                 gw = ipaddress.IPv4Address(gateway)
                 if gw not in net.network or gw in (net.ip, net.network.network_address,
                                                    net.network.broadcast_address):
-                    raise NetError("The gateway must be another address in %s" % net.network)
+                    raise NetError("The gateway must be a different address in %s" % net.network)
                 gateway = str(gw)
             if not isinstance(dns, list) or len(dns) > 3:
-                raise NetError("At most 3 DNS servers")
+                raise NetError("The maximum is 3 DNS servers")
             dns = [str(ipaddress.IPv4Address(d)) for d in dns]
         except ValueError:
             raise NetError("The gateway and DNS servers must be IPv4 addresses")
         with self.lock:
             if self.cfg["pending"]:
-                raise NetError("Another change is still waiting to be confirmed")
+                raise NetError("A different change is not completed. Keep that change or go back")
             backend = backend_for(iface)
-            why = "nothing PTPWatchdog can edit configures it" if not backend else backend.why_not_editable()
+            why = "PTPWatchdog cannot change the system that sets it" if not backend else backend.why_not_editable()
             if why:
-                raise NetError("Can't change %s: %s" % (iface, why))
+                raise NetError("PTPWatchdog cannot change %s: %s" % (iface, why))
             self._check_free_address(address, but=iface)
             if str(net.ip) not in [a.split("/")[0] for a in ipv4_of(links().get(iface, {}))]:
                 other = arp_probe(iface, str(net.ip))
                 if other:
-                    raise NetError("%s is already used by %s" % (net.ip, other))
+                    raise NetError("%s is in use by %s" % (net.ip, other))
             # On disk before anything is touched: a crash or a power cut halfway
             # is undone when the helper starts again.
             self.cfg["pending"] = {"backend": backend.name, "backup": backend.backup(),
@@ -1012,7 +1012,7 @@ class Netd:
                 self.pending_deadline = time.monotonic() + CONFIRM_S
             except Exception as exc:           # noqa: BLE001 - whatever happens, go back
                 log.exception("management change failed")
-                self._revert("the change failed: %s" % exc)
+                self._revert("the change was not successful: %s" % exc)
         self.reconcile()
 
     def _revert(self, why):
@@ -1035,10 +1035,10 @@ class Netd:
             log.error("while checking the restored settings: %s", exc)
         if not restored or (error and self.revert_tries < REVERT_TRIES):
             # Keep the backup until it is really back, and try again.
-            self.last_mgmt_result = "Still putting the previous settings back: %s" % (error or why)
+            self.last_mgmt_result = "PTPWatchdog tries to set the previous settings again: %s" % (error or why)
             self.pending_deadline = time.monotonic() + REVERT_RETRY_S
             return
-        self.last_mgmt_result = "The previous settings were put back: %s" % why
+        self.last_mgmt_result = "The previous settings are back: %s" % why
         self.cfg["pending"] = None
         self.pending_deadline = None
         self.revert_tries = 0
@@ -1047,7 +1047,7 @@ class Netd:
     def op_mgmt_confirm(self, _req):
         with self.lock:
             if not self.cfg["pending"] or not self.cfg["pending"]["applied"]:
-                raise NetError("There is no change to confirm")
+                raise NetError("There is no change to keep")
             log.info("management change confirmed: %s", self.cfg["pending"]["address"])
             self.cfg["pending"] = None
             self.pending_deadline = None
@@ -1113,8 +1113,8 @@ class Netd:
             out["gateway"] = default_gateway(iface)
             backend = backend_for(iface)
             if backend is None:
-                out["reason"] = ("neither /etc/network/interfaces nor NetworkManager configures it, "
-                                 "and those are the two PTPWatchdog can edit")
+                out["reason"] = ("a different system than /etc/network/interfaces and NetworkManager "
+                                 "sets it, and PTPWatchdog can change only these two")
             else:
                 why = backend.why_not_editable()
                 out.update(backend=backend.name, method=backend.method(), editable=not why,
@@ -1128,7 +1128,7 @@ class Netd:
     def start(self):
         with self.lock:
             if self.cfg["pending"]:
-                self._revert("the machine or the helper restarted before the change was confirmed")
+                self._revert("the machine or the helper restarted before you accepted the new address")
         self.reconcile()
 
     def loop(self, stop):
@@ -1152,7 +1152,7 @@ class Netd:
         op = req.get("op") if isinstance(req, dict) else None
         fn = getattr(self, "op_%s" % op, None) if isinstance(op, str) else None
         if fn is None:
-            return {"ok": False, "error": "unknown request"}
+            return {"ok": False, "error": "the request is not known"}
         try:
             return {"ok": True, "result": fn(req)}
         except NetError as exc:
@@ -1213,13 +1213,13 @@ def client_uid(cfg):
     try:
         return pwd.getpwnam(cfg["client_user"]).pw_uid
     except KeyError:
-        sys.exit("No such user %r in %s; run install.sh" % (cfg["client_user"], CONFIG))
+        sys.exit("There is no user %r (in %s). Do: sudo bash install.sh" % (cfg["client_user"], CONFIG))
 
 
 def serve():
     netd = Netd()
     if not netd.cfg["mgmt"]:
-        sys.exit("%s is missing or has no management interface; run install.sh" % CONFIG)
+        sys.exit("%s does not give a management interface. Do: sudo bash install.sh" % CONFIG)
     uid = client_uid(netd.cfg)
     try:
         os.unlink(SOCKET)
@@ -1252,7 +1252,7 @@ def configure(args):
     valid_ifname(args.mgmt)
     cfg = load_config()
     if cfg["pending"] and cfg["mgmt"] != args.mgmt:
-        raise NetError("A management address change is waiting to be confirmed; finish that first")
+        raise NetError("A change of the management address is not completed. Complete that change first")
     if args.mgmt not in links():
         raise NetError("There is no interface %s" % args.mgmt)
     cfg.update(mgmt=args.mgmt, client_user=args.client_user)
@@ -1293,7 +1293,7 @@ def firewall_enable(force=False):
     elsewhere = ssh_sessions_elsewhere(cfg)
     if elsewhere and not force:
         raise NetError("An SSH session is connected to %s, which is not an address of the management "
-                       "interface %s. Switching the firewall on would lock it out."
+                       "interface %s. If the firewall is on, that session stops."
                        % (", ".join(elsewhere), cfg["mgmt"]))
     # SSH and UI rules first (this raises unless they are all in), only then switch it on.
     ufw_sync(cfg)
@@ -1301,10 +1301,10 @@ def firewall_enable(force=False):
     ufw("--force", "enable")
     status = ufw_status(cfg)
     if not status["active"] or not status["in_sync"]:
-        raise NetError("UFW did not come up as expected; check: sudo ufw status verbose")
-    print("UFW is on. SSH and the web UI are allowed on %s only." % cfg["mgmt"])
+        raise NetError("UFW is not on with the correct rules. To see its status, do: sudo ufw status verbose")
+    print("UFW is on. It accepts SSH and the web UI on %s only." % cfg["mgmt"])
     for rule in status["broad"]:
-        print("NOTE: your own UFW rule '%s' names no interface, so it also applies outside %s."
+        print("NOTE: Your UFW rule '%s' has no interface. Thus, it also has an effect on interfaces other than %s."
               % (rule, cfg["mgmt"]))
 
 

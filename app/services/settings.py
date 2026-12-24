@@ -5,13 +5,12 @@ Settings page. .env holds only server-level items (config.py).
     settings.get("window")      # typed value
     settings.load()             # all of them, as a dict
 
-There is one process, so values are cached until the page saves new ones.
+There is one process, so values are kept in memory (live.py reads them).
 """
 from __future__ import annotations
 
 import logging
 import re
-import secrets
 import threading
 import time
 import urllib.parse
@@ -44,49 +43,49 @@ FACILITIES = ("local0", "local1", "local2", "local3", "local4", "local5", "local
 
 SPEC: tuple[Setting, ...] = (
     Setting("threshold", "Detection", "Down after", "int", 3,
-            "A network is marked down when this many incidents happen within the window below.",
+            "A network goes down when it has this number of incidents in the incident window.",
             1, 1000, unit="incidents", per_listener=True),
     Setting("window", "Detection", "Incident window", "int", 60, "", 5, 86400,
             unit="seconds", per_listener=True),
     Setting("stable", "Detection", "Up again after", "float", 120.0,
-            "Quiet time, with nothing wrong, before a network counts as up again.",
+            "The time without a problem before a network goes up again.",
             1, 86400, unit="seconds", per_listener=True),
     Setting("sync_timeout", "Detection", "Sync timeout", "float", 3.0,
-            "No Sync for this long means the leader is gone. Slow PTPv2 profiles get longer by "
-            "themselves.", 0.5, 300, unit="seconds", per_listener=True),
+            "If there is no Sync for this time, the leader is lost. For slow PTPv2 profiles, "
+            "PTPWatchdog automatically uses a longer time.", 0.5, 300, unit="seconds", per_listener=True),
     Setting("forget_after", "Detection", "Forget a silent domain after", "float", 600.0, "",
             10, 604800, unit="seconds", per_listener=True),
     Setting("startup_grace", "Detection", "Startup grace", "float", 15.0,
-            "How long to wait for the first PTP packet before calling a network down.",
+            "The time that PTPWatchdog waits for the first PTP packet. After this time, the network goes down.",
             1, 3600, unit="seconds", per_listener=True),
     Setting("ignore_seq", "Detection", "Ignore Sync sequence gaps", "bool", False,
-            "Turn on only if a healthy network logs sync_missed all the time.", per_listener=True),
+            "Set this to on only if a network without problems records sync_missed continuously.", per_listener=True),
 
     Setting("syslog_enabled", "Syslog", "Send to syslog", "bool", True,
-            "Everything is in the event log and the service journal either way."),
+            "The event log and the service journal always get all lines."),
     Setting("syslog_host", "Syslog", "Syslog server", "host", "",
-            "Reached through the management interface only. Empty = this machine's own syslog."),
+            "PTPWatchdog sends through the management interface only. If this field is empty, it uses the syslog of this machine."),
     Setting("syslog_port", "Syslog", "Port", "int", 514, "", 1, 65535),
     Setting("syslog_protocol", "Syslog", "Protocol", "choice", "udp", choices=("udp", "tcp")),
     Setting("syslog_facility", "Syslog", "Facility", "choice", "local0", choices=FACILITIES),
     Setting("syslog_format", "Syslog", "Message format", "choice", "rfc5424",
-            "rfc5424 = modern (APP-NAME field), rfc3164 = classic BSD (PTPWatchdog[pid]: tag).",
+            "rfc5424 is the modern format. rfc3164 is the BSD format, for older syslog servers.",
             choices=("rfc5424", "rfc3164")),
 
     Setting("kuma_url", "Uptime Kuma", "Overall push URL", "url", "",
-            "A Push monitor that is down when any listener is down. Each listener can also have "
-            "its own, on its page.", secret=True),
+            "This Push monitor is down when one or more networks are down. Each listener can also "
+            "have a monitor. Set it on the page of the listener.", secret=True),
     Setting("kuma_heartbeat", "Uptime Kuma", "Heartbeat every", "float", 30.0,
-            "Set the Heartbeat Interval in Kuma to about twice this, so Kuma also goes down when "
-            "this machine does.", 5, 3600, unit="seconds"),
+            "In Uptime Kuma, set the Heartbeat Interval to two times this value. The monitor then "
+            "also goes down when this machine stops.", 5, 3600, unit="seconds"),
     Setting("kuma_insecure", "Uptime Kuma", "Skip TLS certificate checks", "bool", False,
-            "For a Kuma with a self-signed certificate."),
+            "Set this to on if Uptime Kuma has a self-signed certificate."),
 
-    Setting("retention_days", "Event log", "Keep events for", "int", 90, "", 1, 3650, unit="days"),
+    Setting("retention_days", "Event log", "Keep events for", "int", 7,
+            "PTPWatchdog removes older events from the Events page. Syslog has the full record.", 1, 3650, unit="days"),
 )
 BY_KEY = {s.key: s for s in SPEC}
 PER_LISTENER = tuple(s for s in SPEC if s.per_listener)
-SECRET_KEY_ROW = "_flask_secret_key"      # internal, never on the page
 
 _lock = threading.Lock()
 _values: dict | None = None
@@ -119,15 +118,16 @@ def parse(spec: Setting, raw) -> object:
             raise ValueError("must be an IPv4 address or hostname, or empty")
         return text
     if spec.kind == "url":
-        if text and (len(text) > 500 or not re.match(r"^https?://[^\s<>\"'/]+/[^\s<>\"']*$", text)):
-            raise ValueError("must be the http:// or https:// push URL copied from Uptime Kuma")
+        if text and (len(text) > 500 or not text.isascii() or not text.isprintable()
+                     or not re.match(r"^https?://[^\s<>\"'/]+/[^\s<>\"']*$", text)):
+            raise ValueError("must be the http:// or https:// push URL from Uptime Kuma")
         if text:
             try:
                 parts = urllib.parse.urlsplit(text)
                 if not parts.hostname or parts.port == 0:      # .port raises on a bad one
                     raise ValueError
             except ValueError:
-                raise ValueError("has a host name or port that can't be right")
+                raise ValueError("has an incorrect host name or port")
         return text
     raise ValueError("unknown setting type")
 
@@ -143,17 +143,22 @@ def on_change(fn) -> None:
 
 def load(force: bool = False) -> dict:
     """All settings, typed. Raises DatabaseUnavailable like any query."""
-    global _values
     if _values is not None and not force:
         return _values
+    return use({r["key"]: r["value"] for r in db.query("SELECT key, value FROM settings")})
+
+
+def use(stored: dict) -> dict:
+    """Take these stored settings ({key: text}) into use."""
+    global _values
     with _lock:
         values = {s.key: s.default for s in SPEC}
-        for row in db.query("SELECT key, value FROM settings"):
-            spec = BY_KEY.get(row["key"])
+        for key, text in stored.items():
+            spec = BY_KEY.get(key)
             if spec is None:
                 continue
             try:
-                values[spec.key] = parse(spec, row["value"])
+                values[spec.key] = parse(spec, text)
             except ValueError as exc:
                 logger.warning("setting %s in the database is invalid (%s); using the default",
                                spec.key, exc)
@@ -192,10 +197,10 @@ def save(form, actor: str) -> tuple[list[str], dict[str, str]]:
         return [], errors
     changed = [k for k, v in new.items() if v != current[k]]
     if changed:
-        with db.get_db() as conn:
+        with db.get_db() as cur:
             for key in changed:
-                conn.execute(
-                    "INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)"
+                cur.execute(
+                    "INSERT INTO settings (key, value, updated_at, updated_by) VALUES (%s, %s, %s, %s)"
                     " ON CONFLICT (key) DO UPDATE SET value = excluded.value,"
                     " updated_at = excluded.updated_at, updated_by = excluded.updated_by",
                     (key, store(new[key]), time.time(), actor))
@@ -209,11 +214,3 @@ def describe_change(keys) -> str:
     return " ".join("%s=%s" % (k, "(changed)" if BY_KEY[k].secret else repr(values[k]))
                     for k in keys)
 
-
-def flask_secret_key() -> str:
-    """The app's Flask secret, generated and stored on first use."""
-    with db.get_db() as conn:
-        conn.execute("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'startup')"
-                     " ON CONFLICT (key) DO NOTHING",
-                     (SECRET_KEY_ROW, secrets.token_hex(32), time.time()))
-        return conn.execute("SELECT value FROM settings WHERE key = ?", (SECRET_KEY_ROW,)).fetchone()[0]

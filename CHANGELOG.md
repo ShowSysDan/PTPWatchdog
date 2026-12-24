@@ -6,6 +6,40 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [2.0.0] — 2026-12-24
+
+### Changed
+- **Users sign in with their 321Theater accounts.** The accounts of version 1.0.0
+  are removed. An app user can look. An app user who is also an app admin can make
+  changes. Only admins see the Network page, and the sign-ins and changes in the
+  event log.
+- **The listeners, VLAN records, settings and events are in PostgreSQL**, in the
+  schema `ptpwatchdog`. SQLite is removed. The connection uses the management
+  interface only.
+- **An update is `git pull` and a restart of the service.** The restart also
+  updates the Python packages, the root helper and the systemd units. The web
+  application cannot write to its folder or to home folders.
+- The application keeps events for 7 days, not 90. Admins can change this value.
+- When the database is down, the monitoring, syslog and Uptime Kuma continue, also
+  after a restart.
+- All text for users obeys ASD-STE100 Issue 9. New files: `STE_STYLE.md` and
+  `tools/check_ste.py`.
+
+### Added
+- *Test the Uptime Kuma alert*, for the overall monitor and for each network.
+- `install.sh` and `manage.py import` move the listeners, settings and events of
+  version 1.0.0 to PostgreSQL, and also the INI file of `ptp_watch.py`.
+- On a replacement machine, admins can make the VLANs in the database again.
+- `manage.py check` shows the database rights that are necessary.
+
+### Removed
+- The Account page, `manage.py create-admin` and `manage.py set-password`.
+- The settings `DATABASE_PATH` and `SECRET_KEY` in `.env`.
+
+Deploy: first, make the database role (README, *Database role*). Then do
+`git pull && sudo bash install.sh`. This is the last update that uses the
+installer. A restart alone is not sufficient, because `.env` has no database.
+
 ## [1.0.0] — 2026-12-24
 
 ### Added

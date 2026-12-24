@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import logging
 import re
-import sqlite3
 import time
 
+import psycopg2.errors
 from flask import (Blueprint, abort, flash, jsonify, redirect, render_template, request,
                    url_for)
 
 from app import db
-from app.routes.auth import actor, admin_required
-from app.services import events, netclient, settings, watcher
+from app.routes.auth import actor, admin_required, is_admin
+from app.routes.settings import test_kuma
+from app.services import events, live, settings, watcher
 
 main_bp = Blueprint("main", __name__)
 audit = logging.getLogger("ptpwatchdog.audit")
@@ -25,9 +26,9 @@ _IFACE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$")
 def check_label(label: str, but=None) -> str:
     label = re.sub(r"\s+", " ", (label or "").strip())
     if not _LABEL_RE.match(label):
-        raise ValueError("A name is 1 to 40 letters, digits, spaces or . _ -")
-    if db.query("SELECT 1 FROM listeners WHERE label = ? AND id IS NOT ?", (label, but)):
-        raise ValueError("There already is a listener named %s." % label)
+        raise ValueError("A name must have 1 to 40 characters. Use letters, digits, spaces, periods, underscores and hyphens.")
+    if db.query("SELECT 1 FROM listeners WHERE lower(label) = lower(%s) AND id IS DISTINCT FROM %s", (label, but)):
+        raise ValueError("There is a different listener with the name %s." % label)
     return label
 
 
@@ -40,28 +41,23 @@ def check_kuma_url(raw: str):
 
 def add_listener(label: str, interface: str, kuma_url) -> int:
     if not _IFACE_RE.match(interface or ""):
-        raise ValueError("Choose an interface.")
+        raise ValueError("Select an interface.")
     try:
-        with db.get_db() as conn:
-            new_id = conn.execute(
-                "INSERT INTO listeners (label, interface, kuma_url, created_at) VALUES (?, ?, ?, ?)",
-                (label, interface, kuma_url, time.time())).lastrowid
-    except sqlite3.IntegrityError:
-        raise ValueError("%s already has a listener." % interface)
+        new_id = db.query("INSERT INTO listeners (label, interface, kuma_url, created_at)"
+                          " VALUES (%s, %s, %s, %s) RETURNING id",
+                          (label, interface, kuma_url, time.time()))[0]["id"]
+    except psycopg2.errors.UniqueViolation:
+        raise ValueError("%s has a listener." % interface)
     audit.info("LISTENER_ADD label=%r interface=%s actor=%s", label, interface, actor())
     listeners_changed()
     return new_id
 
 
 def listeners_changed() -> None:
-    """The helper opens or closes UFW, then the watcher picks the change up: the
-    other way round, a new listener's startup grace runs while PTP can't get in."""
-    try:
-        netclient.sync_listen()
-    except netclient.HelperError as exc:
-        flash("Saved, but the firewall rules could not be updated yet, so PTP may not get in: %s" % exc,
+    problem = live.refresh()
+    if problem:
+        flash("The change is saved, but the firewall rules are not updated. It is possible that the firewall blocks PTP: %s" % problem,
               "error")
-    watcher.reload()
 
 
 # ---- view helpers --------------------------------------------------------------------
@@ -90,7 +86,7 @@ def _bars(counts) -> dict:
 
 def _rows() -> list[dict]:
     snaps, hourly = watcher.snapshot(), events.hourly_incidents()
-    rows = db.query("SELECT * FROM listeners ORDER BY label")
+    rows = db.query("SELECT * FROM listeners ORDER BY lower(label)")
     for r in rows:
         r["snap"] = snaps.get(r["id"]) if r["enabled"] else None
         r["state"], r["state_label"] = _state(r, r["snap"])
@@ -112,13 +108,13 @@ def dashboard():
     rows.sort(key=lambda r: (order[r["state"]], r["label"].lower()))
     fleet = [sum(col) for col in zip(*[[b["n"] for b in r["bars"]["bars"]] for r in rows])] or None
     return render_template("dashboard.html", rows=rows, fleet=_bars(fleet),
-                           recent=events.search(level="problems", limit=8),
+                           recent=events.search(level="problems", limit=8, audit=is_admin()),
                            overall_kuma=bool(settings.get("kuma_url")),
                            overall_kuma_error=watcher.overall_kuma_error())
 
 
 def _listener(listener_id: int) -> dict:
-    rows = db.query("SELECT * FROM listeners WHERE id = ?", (listener_id,))
+    rows = db.query("SELECT * FROM listeners WHERE id = %s", (listener_id,))
     return rows[0] if rows else abort(404)
 
 
@@ -141,7 +137,7 @@ def listener_add():
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect(url_for("network.network_page"))
-    flash("Listening on %s." % request.form["interface"], "info")
+    flash("The listener on %s is added." % request.form["interface"], "info")
     return redirect(url_for("main.listener_page", listener_id=new_id))
 
 
@@ -172,16 +168,19 @@ def listener_save(listener_id):
         return listener_page(listener_id, errors=errors, submitted=form), 400
     changed = {k: v for k, v in new.items() if v != row[k]}
     if changed:
-        db.execute("UPDATE listeners SET %s WHERE id = ?" % ", ".join("%s = ?" % k for k in changed),
-                   (*changed.values(), listener_id))
+        try:
+            db.execute("UPDATE listeners SET %s WHERE id = %%s" % ", ".join('"%s" = %%s' % k for k in changed),
+                       (*changed.values(), listener_id))
+        except psycopg2.errors.UniqueViolation:
+            abort(409, "A different listener has that name.")
         audit.info("LISTENER_CHANGE label=%r %s actor=%s", new["label"],
                    " ".join("%s=%s" % (k, "(changed)" if k == "kuma_url" else
                                        "default" if v is None else repr(v))
                             for k, v in changed.items()), actor())
-        watcher.reload()
-        flash("Saved.", "info")
+        live.refresh()
+        flash("The changes are saved.", "info")
     else:
-        flash("Nothing changed.", "info")
+        flash("There are no changes.", "info")
     return redirect(url_for("main.listener_page", listener_id=listener_id))
 
 
@@ -189,12 +188,19 @@ def listener_save(listener_id):
 @admin_required
 def listener_toggle(listener_id):
     row = _listener(listener_id)
-    db.execute("UPDATE listeners SET enabled = ? WHERE id = ?", (int(not row["enabled"]), listener_id))
+    db.execute("UPDATE listeners SET enabled = %s WHERE id = %s", (not row["enabled"], listener_id))
     audit.info("LISTENER_%s label=%r actor=%s", "PAUSE" if row["enabled"] else "RESUME",
                row["label"], actor())
     listeners_changed()
     if row["enabled"] and row["kuma_url"]:
-        flash("Paused. Pause its Uptime Kuma monitor too, or Kuma will report it down.", "info")
+        flash("The listener is paused. Also pause its monitor in Uptime Kuma. If you do not, the monitor goes down.", "info")
+    return redirect(url_for("main.listener_page", listener_id=listener_id))
+
+
+@main_bp.post("/listeners/<int:listener_id>/kuma-test")
+@admin_required
+def listener_kuma_test(listener_id):
+    test_kuma(listener_id, _listener(listener_id)["label"])
     return redirect(url_for("main.listener_page", listener_id=listener_id))
 
 
@@ -202,10 +208,10 @@ def listener_toggle(listener_id):
 @admin_required
 def listener_remove(listener_id):
     row = _listener(listener_id)
-    db.execute("DELETE FROM listeners WHERE id = ?", (listener_id,))
+    db.execute("DELETE FROM listeners WHERE id = %s", (listener_id,))
     audit.info("LISTENER_REMOVE label=%r interface=%s actor=%s", row["label"], row["interface"], actor())
     listeners_changed()
-    flash("Removed the listener %s. Its events stay in the log; the interface %s was not touched."
+    flash("The listener %s is removed. PTPWatchdog keeps its events and the interface %s."
           % (row["label"], row["interface"]), "info")
     return redirect(url_for("network.network_page"))
 
@@ -217,11 +223,11 @@ def events_page():
     listener_id = args.get("listener", type=int)
     level = args.get("level", "")
     text = args.get("q", "").strip()[:100]
-    rows = events.search(listener_id, level, text, before, limit=101)
+    rows = events.search(listener_id, level, text, before, limit=101, audit=is_admin())
     more = rows[99]["id"] if len(rows) > 100 else None
     return render_template("events.html", rows=rows[:100], more=more, before=before,
                            listener=listener_id, level=level, q=text,
-                           listeners=db.query("SELECT id, label FROM listeners ORDER BY label"))
+                           listeners=db.query("SELECT id, label FROM listeners ORDER BY lower(label)"))
 
 
 # ---- machine-readable -------------------------------------------------------------------

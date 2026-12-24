@@ -7,7 +7,7 @@ import logging
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 
 from app.routes.auth import actor, admin_required
-from app.services import settings, watcher
+from app.services import kuma, live, settings, watcher
 from app.services.syslog_service import syslog_error
 
 settings_bp = Blueprint("settings", __name__)
@@ -39,14 +39,14 @@ def settings_save():
     if errors:
         for message in errors.values():
             flash(message, "error")
-        flash("Nothing was saved.", "error")
+        flash("The settings are not saved.", "error")
         return settings_page(errors=errors, submitted=request.form), 400
     if changed:
         audit.info("SETTINGS_CHANGE %s actor=%s", settings.describe_change(changed), actor())
-        watcher.reload()
-        flash("Saved.", "info")
+        live.refresh()
+        flash("The settings are saved.", "info")
     else:
-        flash("Nothing changed.", "info")
+        flash("There are no changes.", "info")
     return redirect(url_for("settings.settings_page"))
 
 
@@ -56,9 +56,28 @@ def syslog_test():
     v = settings.load()
     audit.warning("SYSLOG_TEST actor=%s (a test line from the Settings page)", actor())
     if not v["syslog_enabled"]:
-        flash("Syslog is turned off, so the test line only went to the event log.", "error")
+        flash("Syslog is off. The test line is only in the event log.", "error")
     else:
-        flash("Sent a SYSLOG_TEST line to %s. Check that it arrived." % (
+        flash("PTPWatchdog sent a SYSLOG_TEST line to %s. Make sure that the server received it." % (
             "%s:%d over %s" % (v["syslog_host"], v["syslog_port"], v["syslog_protocol"].upper())
-            if v["syslog_host"] else "this machine's own syslog"), "info")
+            if v["syslog_host"] else "the syslog of this machine"), "info")
     return redirect(url_for("settings.settings_page"))
+
+
+@settings_bp.post("/settings/kuma-test")
+@admin_required
+def kuma_test():
+    test_kuma(None, "the overall monitor")
+    return redirect(url_for("settings.settings_page"))
+
+
+def test_kuma(listener_id, name: str) -> None:
+    """Also used by the listener pages."""
+    error = watcher.test_kuma(listener_id)
+    audit.warning("KUMA_TEST monitor=%r result=%r actor=%s", name, error or "sent", actor())
+    if error:
+        flash("PTPWatchdog did not send the test alert for %s: %s." % (name, error), "error")
+    else:
+        flash("Uptime Kuma accepted the test alert for %s. The monitor shows the true status again after %d "
+              "seconds. Make sure that you receive the notification. Uptime Kuma sends no notification if the "
+              "monitor was down before the test. If the monitor has retries, the notification is late or stays out." % (name, kuma.TEST_S), "info")
