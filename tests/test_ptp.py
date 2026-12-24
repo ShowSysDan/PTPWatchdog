@@ -1,6 +1,8 @@
-"""Scenario tests for ptp_watch using synthetic packets and a fake clock."""
-import logging, types, time
-import ptp_watch as pw
+"""Scenario tests for the PTP engine using synthetic packets and a fake clock."""
+import logging
+import types
+
+from app.services import ptp as pw
 
 
 def v1_sync(seq, gm=b"\x00\x1d\xc1\x11\x22\x33", sub=b"_DFLT"):
@@ -219,18 +221,54 @@ def test_no_traffic_and_forget():
     assert cap.events("domain_forgotten") and st[0] == "down" and "no PTP traffic" in st[1]
 
 
-def bench():
+def test_domain_text_is_safe():
+    p = pw.parse(v1_sync(1, sub=b'x" \nevent=evil'))
+    assert p.domain == "x???event?evil"
+
+
+def test_domains_and_senders_are_capped():
     mon, cap = make()
-    pk = [v1_sync(i) for i in range(50000)]
-    t0 = time.perf_counter()
-    for i, d in enumerate(pk):
-        mon.on_packet(pw.parse(d), A, i * 0.25)
-    dt = time.perf_counter() - t0
-    print("bench: %.1f us per packet (%.0f packets/s)" % (dt / len(pk) * 1e6, len(pk) / dt))
+    for i in range(40):
+        mon.on_packet(pw.parse(v2_sync(1, domain=i)), A, 0)
+    for i in range(200):
+        mon.on_packet(pw.parse(v2_sync(1)), "10.0.1.%d" % i, 0)
+    assert len(mon.domains) == pw.MAX_DOMAINS and len(mon.domains["v2/0"].senders) == pw.MAX_SENDERS
+    assert len(cap.events("limit_reached")) == 1
 
 
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn(); print("ok  ", name)
-    bench()
+def test_outside_fault_and_snapshot():
+    mon, cap = make()
+    t, st = run(mon, 0, 30, lambda i, t: [(v1_sync(i), A)])
+    snap = mon.snapshot(t)
+    d = snap["domains"][0]
+    assert not snap["down"] and d["leader"] == A and 3.8 < d["rate"] < 4.2 and d["senders"][0]["leader"]
+    assert mon.tick(t, fault="no link on eth0")[0] == "down"
+    assert mon.snapshot(t)["reason"] == "no link on eth0"
+
+
+def test_announce_without_sync_is_not_healthy():
+    mon, cap = make(forget_after=30.0)
+    def feed(i, t):
+        out = [(v2_announce(i), A)] if i % 8 == 0 else []
+        return out + ([(v2_sync(i), A)] if t < 10 else [])
+    t, st = run(mon, 0, 300, feed)
+    assert st[0] == "down" and "no Sync seen, only Announce on v2/0" in st[1], st
+    assert not cap.events("status_up")
+
+
+def test_late_interface_at_boot_is_no_fault():
+    mon, cap = make()
+    assert mon.tick(0, fault="no link on eth0") == ("starting", "no link on eth0")
+    t, st = run(mon, 2, 30, lambda i, t: [(v1_sync(i), A)])
+    assert st[0] == "up" and not cap.events("status_down")
+    mon, cap = make()
+    mon.tick(0, fault="no link on eth0")
+    assert mon.tick(16, fault="no link on eth0")[0] == "down"      # still so when the grace is over
+
+
+def test_lower_sync_timeout_applies_at_once():
+    mon, cap = make(sync_timeout=60.0)
+    t, st = run(mon, 0, 30, lambda i, t: [(v1_sync(i), A)])
+    mon.cfg.sync_timeout = 3.0
+    t, st = run(mon, t, 5, lambda i, t: [])
+    assert st[0] == "down" and "no Sync" in st[1]

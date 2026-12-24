@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, sparkline, event_table, csrf with context %}
+{% block title %}{{ r.label }} | PTPWatchdog{% endblock %}
+{% block live %} data-live="{{ url_for('main.listener_page', listener_id=r.id) }}"{% endblock %}
+{% block content %}
+<section class="page">
+  <div data-live-region="state">
+  <div class="page-head"><h1>{{ r.label }}</h1><div class="page-status">{{ status(r.state, r.state_label) }}</div></div>
+  <p class="meta"><span>{{ r.interface }}</span>
+    {% if r.snap %}<span>watched for {{ r.snap.watched|dur }}</span><span>{{ r.snap.packets|num }} PTP packets</span>
+    {% if r.snap.quiet is not none %}<span>last problem {{ r.snap.quiet|dur }} ago</span>{% endif %}{% endif %}
+    <span>Uptime Kuma: {% if not r.kuma_url %}not set{% elif not r.snap or not r.snap.kuma %}set{% elif r.snap.kuma.error %}failing, {{ r.snap.kuma.error }}{% elif r.snap.kuma.last_ok %}last push {{ r.snap.kuma.last_ok|when }}{% else %}waiting for the first push{% endif %}</span></p>
+  {% if r.snap and r.snap.down %}<p class="note">{{ r.snap.reason }}</p>{% endif %}
+  {{ sparkline(r.bars, r.label) }}
+
+  <h2>Clocks</h2>
+  {% for d in (r.snap.domains if r.snap else []) %}
+  <h3>{{ 'PTPv1' if d.name.startswith('v1/') else 'PTPv2' }}, domain {{ d.name[3:] }}</h3>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">Source</th><th scope="col">Role</th><th scope="col">Grandmaster ID</th><th scope="col">Clock</th><th scope="col">Sync</th><th scope="col">Last seen</th></tr></thead>
+    <tbody>{% for s in d.senders %}
+      <tr><th scope="row">{{ s.ip }}</th>
+        <td>{% if s.leader %}{{ status('down', 'Leader, silent') if d.lost else status('ok', 'Leader') }}{% elif s.syncing %}{{ status('down' if d.conflict else 'warn', 'Also sending Sync') }}{% else %}Announces only{% endif %}</td>
+        <td class="mono">{{ s.gm or '' }}</td><td>{{ s.detail }}</td>
+        <td class="nowrap">{% if s.leader and d.rate is not none %}{{ '%.1f'|format(d.rate) }} per second{% endif %}</td>
+        <td class="nowrap">{{ s.ago|dur }} ago</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="empty">{{ 'No PTP seen yet.' if r.enabled else 'Paused, not listening.' }}</p>
+  {% endfor %}
+  </div>
+
+  {% if can_manage %}
+  <div class="row-actions">
+    <form method="post" action="{{ url_for('main.listener_toggle', listener_id=r.id) }}">{{ csrf() }}<button type="submit" class="quiet">{{ 'Pause' if r.enabled else 'Resume' }} listening</button></form>
+    <form method="post" action="{{ url_for('main.listener_remove', listener_id=r.id) }}" data-confirm="Remove the listener {{ r.label }}? The interface {{ r.interface }} stays.">{{ csrf() }}<button type="submit" class="quiet danger">Remove listener</button></form>
+  </div>
+  <details class="more"{% if errors %} open{% endif %}>
+    <summary>Name, Uptime Kuma and thresholds</summary>
+    <form method="post" action="{{ url_for('main.listener_save', listener_id=r.id) }}" class="settings-form">
+      {{ csrf() }}
+      <div class="field{% if errors.label %} bad{% endif %}"><label for="f-label">Name</label>
+        <input id="f-label" name="label" value="{{ submitted.label if submitted else r.label }}" maxlength="40" required>
+        <p class="hint">Shown in syslog as <code>vlan=</code> and in Uptime Kuma.</p></div>
+      <div class="field{% if errors.kuma_url %} bad{% endif %}"><label for="f-kuma">Uptime Kuma push URL</label>
+        <input id="f-kuma" name="kuma_url" type="password" autocomplete="off" maxlength="500" placeholder="{{ 'set, leave blank to keep' if r.kuma_url else 'https://kuma.example.com/api/push/...' }}">
+        {% if r.kuma_url %}<label class="check"><input type="checkbox" name="kuma_url_clear" value="1"> Stop pushing to Uptime Kuma</label>{% endif %}</div>
+      <p class="hint">Leave a threshold empty to follow the default on the Settings page.</p>
+      {% for s in specs %}
+      {% set v = submitted.get(s.key, '') if submitted else '' if r[s.key] is none else r[s.key] %}
+      <div class="field{% if s.key in errors %} bad{% endif %}"><label for="f-{{ s.key }}">{{ s.label }}</label>
+        <div class="control">
+        {% if s.kind == 'bool' %}
+        <select id="f-{{ s.key }}" name="{{ s.key }}"><option value="">Default ({{ 'on' if defaults[s.key] else 'off' }})</option>
+          <option value="1"{% if v|string == '1' %} selected{% endif %}>on</option><option value="0"{% if v|string == '0' %} selected{% endif %}>off</option></select>
+        {% else %}
+        <input id="f-{{ s.key }}" name="{{ s.key }}" type="number" class="num" step="{{ '1' if s.kind == 'int' else 'any' }}" min="{{ s.lo }}" max="{{ s.hi }}" value="{{ '%g'|format(v) if v is number else v }}" placeholder="{{ '%g'|format(defaults[s.key]) }}">
+        <span class="unit">{{ s.unit }}</span>
+        {% endif %}</div></div>
+      {% endfor %}
+      <button type="submit">Save</button>
+    </form>
+  </details>
+  {% endif %}
+
+  <div data-live-region="log">
+  <h2>Events</h2>
+  {% if log %}{{ event_table(log, show_label=False) }}
+  <p><a href="{{ url_for('main.events_page', listener=r.id) }}">All events for {{ r.label }}</a></p>
+  {% else %}<p class="empty">None yet.</p>{% endif %}
+  </div>
+</section>
+{% endblock %}

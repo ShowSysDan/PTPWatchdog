@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, csrf, address_fields with context %}
+{% block title %}Network | PTPWatchdog{% endblock %}
+{% set fw = net.firewall %}
+{% set m = net.mgmt %}
+{% block content %}
+<section class="page">
+  <div class="page-head"><h1>Network</h1></div>
+  <p class="meta"><span>The web UI, SSH, syslog and Uptime Kuma use the management interface only. VLAN interfaces only listen for PTP.</span></p>
+  {% if net.error %}<p class="note">{{ net.error }}. Listeners keep running, but nothing on this page can be changed.</p>{% endif %}
+  {% if net.outdated %}<p class="note">The network helper is version {{ net.version }}, the web app {{ version }}. On the server, run <code>sudo bash install.sh</code>.</p>{% endif %}
+  {% if net.forwarding %}<p class="note">IP forwarding is on, so this machine could route between networks. Turn it off with <code>sudo sysctl -w net.ipv4.ip_forward=0</code> and check what set it.</p>{% endif %}
+  {% for r in orphans %}<p class="note">The listener <a href="{{ url_for('main.listener_page', listener_id=r.id) }}">{{ r.label }}</a> is on {{ r.interface }}, which does not exist.</p>{% endfor %}
+
+  <h2>VLANs</h2>
+  {% if net.vlans %}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">VLAN</th><th scope="col">Interface</th><th scope="col">Address</th><th scope="col">PTP listener</th>{% if can_manage %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+    <tbody>{% for v in net.vlans|sort(attribute='vlan_id') %}
+      <tr><th scope="row">{{ v.vlan_id }}</th><td>{{ v.name }}</td>
+        <td>{{ status({'ok': 'ok', 'waiting': 'idle', 'conflict': 'warn'}.get(v.state, 'down'), v.detail) }}</td>
+        <td>{% if v.listener %}<a href="{{ url_for('main.listener_page', listener_id=v.listener.id) }}">{{ v.listener.label }}</a>{% if not v.listener.enabled %} (paused){% endif %}{% else %}none{% endif %}</td>
+        {% if can_manage %}<td class="actions">
+          <form method="post" action="{{ url_for('network.vlan_remove', name=v.name) }}" data-confirm="Remove VLAN {{ v.vlan_id }} ({{ v.name }}){% if v.listener %} and its listener {{ v.listener.label }}{% endif %}?">{{ csrf() }}<button type="submit" class="quiet danger">Remove</button></form></td>{% endif %}</tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if can_manage %}
+  <details class="more"><summary>Change a VLAN's address</summary>
+    {% for v in net.vlans|sort(attribute='vlan_id') %}
+    <form class="add" method="post" action="{{ url_for('network.vlan_save', name=v.name) }}">{{ csrf() }}
+      <strong>{{ v.name }}</strong>{{ address_fields('addr-%d' % loop.index, v.mode, v.address) }}<button type="submit">Save</button></form>
+    {% endfor %}
+  </details>
+  {% endif %}
+  {% elif not net.error %}<p class="empty">No VLANs yet.</p>{% endif %}
+
+  {% if can_manage and not net.error %}
+  <h3>Add a VLAN</h3>
+  <form class="add" method="post" action="{{ url_for('network.vlan_add') }}">{{ csrf() }}
+    <input type="hidden" name="listen" value="1">
+    <label>VLAN ID <input name="vlan_id" type="number" min="1" max="4094" required class="num"></label>
+    <label>Name <input name="label" maxlength="40" required placeholder="Main stage" autocomplete="off"></label>
+    <label>On port
+      <select name="parent">{% for i in parents %}<option value="{{ i.name }}"{% if i.mgmt %} selected{% endif %}>{{ i.name }}</option>{% endfor %}</select></label>
+    {{ address_fields('addr-new') }}
+    <label>Uptime Kuma push URL <span class="hint">optional</span>
+      <input name="kuma_url" type="password" maxlength="500" autocomplete="off" placeholder="https://"></label>
+    <button type="submit">Add VLAN and listener</button>
+  </form>
+  <p class="hint">The switch port must carry this VLAN tagged. The address is only used to join the PTP multicast groups; Automatic suits a Dante-only VLAN. Before taking an address it checks that no other device uses it.</p>
+
+  <details class="more"><summary>Listen on an interface that already exists</summary>
+    <form class="add" method="post" action="{{ url_for('main.listener_add') }}">{{ csrf() }}
+      <label>Interface <select name="interface" required>{% for i in free %}<option value="{{ i.name }}">{{ i.name }}{% if i.mgmt %} (management){% endif %}</option>{% endfor %}</select></label>
+      <label>Name <input name="label" maxlength="40" required autocomplete="off"></label>
+      <label>Uptime Kuma push URL <span class="hint">optional</span>
+        <input name="kuma_url" type="password" maxlength="500" autocomplete="off" placeholder="https://"></label>
+      <button type="submit">Add listener</button>
+    </form>
+    <p class="hint">For Dante on the untagged network, a second network port, or a VLAN set up outside PTPWatchdog.</p>
+  </details>
+  {% endif %}
+
+  {% if not net.error %}
+  <div class="box">
+  <h2>Management (untagged)</h2>
+  <dl class="facts">
+    <dt>Interface</dt><dd>{{ m.interface }}</dd>
+    <dt>Address</dt><dd>{{ m.addresses|join(', ') or 'none' }}{% if m.method == 'dhcp' %} <span class="hint">from DHCP</span>{% elif m.method == 'static' %} <span class="hint">fixed</span>{% endif %}</dd>
+    <dt>Gateway</dt><dd>{{ m.gateway or 'none' }}</dd>
+    <dt>DNS</dt><dd>{{ m.dns|join(', ') or 'none' }}</dd>
+    {% if m.backend %}<dt>Set by</dt><dd>{{ m.backend }}</dd>{% endif %}
+  </dl>
+  {% if m.method == 'dhcp' %}<p class="note">This address comes from DHCP and can change. Set a fixed one below.</p>{% endif %}
+  {% if m.result %}<p class="note">{{ m.result }}</p>{% endif %}
+  {% if can_manage %}
+  {% if m.editable %}
+  <details class="more"><summary>Set a fixed address</summary>
+    <form class="add" method="post" action="{{ url_for('network.mgmt_set') }}" data-confirm="Change this machine's address? You have 3 minutes to open the web UI at the new address and keep it, or the old settings come back.">{{ csrf() }}
+      <label>Address <input name="address" required maxlength="18" value="{{ m.addresses|first or '' }}" placeholder="192.168.1.20/24"></label>
+      <label>Gateway <input name="gateway" maxlength="15" value="{{ m.gateway or '' }}"></label>
+      <label>DNS servers <input name="dns" maxlength="60" value="{{ m.dns|join(' ') }}"></label>
+      <button type="submit">Change address</button>
+    </form>
+    <p class="hint">It is undone by itself unless you open the web UI at the new address and choose to keep it.</p>
+  </details>
+  {% elif m.reason %}<p class="hint">Can't be changed here: {{ m.reason }}.</p>{% endif %}
+  {% endif %}
+  </div>
+
+  <div class="box">
+  <h2>Firewall (UFW)</h2>
+  {% if not fw.installed %}{{ status('down', 'UFW is not installed. Run sudo bash install.sh') }}
+  {% elif not fw.active %}{{ status('down', 'UFW is off, so nothing is being blocked. Run sudo bash install.sh') }}
+  {% elif fw.error or not fw.in_sync %}{{ status('warn', 'On, but some rules are missing') }}
+  {% else %}{{ status('ok', 'On') }}{% endif %}
+  {% if fw.error %}<p class="note">{{ fw.error }}</p>{% endif %}
+  {% if fw.rules %}
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">Interface</th><th scope="col">Incoming</th><th scope="col">What</th></tr></thead>
+    <tbody>{% for r in fw.rules|sort(attribute='interface') %}<tr><th scope="row">{{ r.interface }}</th><td>{{ r.action }}</td><td>{{ {'ptp': 'PTP (UDP 319, 320)', 'igmp': 'IGMP (keeps the multicast coming)'}.get(r.what, r.what|upper if r.action == 'allow' else r.what) }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  {% if fw.broad %}<p class="note">Your own UFW rules without an interface also apply on other ports: {% for b in fw.broad %}<code>{{ b }}</code>{{ ', ' if not loop.last }}{% endfor %}. They don't reach the VLANs above.</p>{% endif %}
+  {% if can_manage %}<form method="post" action="{{ url_for('network.recheck') }}">{{ csrf() }}<button type="submit" class="quiet">Check the rules again</button></form>{% endif %}
+  </div>
+
+  <div class="box">
+  <h2>All interfaces</h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">Interface</th><th scope="col">Link</th><th scope="col">Addresses</th><th scope="col">MAC</th><th scope="col">Use</th></tr></thead>
+    <tbody>{% for i in net.interfaces %}
+      <tr><th scope="row">{{ i.name }}</th>
+        <td>{{ status('ok', '%d Mb/s' % i.speed if i.speed else 'Up') if i.carrier else status('idle', 'No link' if i.up else 'Off') }}</td>
+        <td>{{ i.addresses|join(', ') }}</td><td class="mono">{{ i.mac }}</td>
+        <td>{% if i.mgmt %}Management{% elif i.managed %}VLAN {{ i.vlan.vlan_id }}, by PTPWatchdog{% elif i.vlan %}VLAN {{ i.vlan.vlan_id }}, set up elsewhere{% endif %}
+          {% if i.name in listeners %}<span class="alias">{{ listeners[i.name].label }}</span>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

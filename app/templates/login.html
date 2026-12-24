@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in | PTPWatchdog</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/logo.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=version) }}">
+</head>
+<body class="login-page">
+  <main class="login">
+    <img class="login-logo" src="{{ url_for('static', filename='img/logo.svg') }}" alt="" width="88" height="88">
+    <p class="brand-big">PTPWatchdog</p>
+    <p class="hint">Dante and AES67 clock monitor</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+      <p class="flash flash-{{ category }}" role="status">{{ message }}</p>
+      {% endfor %}
+    {% endwith %}
+    {% if no_users %}<p class="note">There are no accounts yet. On the server, run <code>sudo bash install.sh</code> to make the first one.</p>{% endif %}
+    <form class="login-form" method="post" action="{{ url_for('auth.login_post') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <label>Username <input name="username" autocomplete="username" autofocus required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <p class="hint">v{{ version }}</p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, sparkline, tile, event_table with context %}
+{% block title %}{% set bad = rows|selectattr('state', 'equalto', 'down')|list|length %}{{ '(%d down) '|format(bad) if bad }}Overview | PTPWatchdog{% endblock %}
+{% block body_class %}wide{% endblock %}
+{% block live %} data-live="{{ url_for('main.dashboard') }}"{% endblock %}
+{% block content %}
+<h1 class="visually-hidden">Overview</h1>
+<div data-live-region="overview">
+{% if rows %}
+{% set down = rows|selectattr('state', 'equalto', 'down')|list %}
+{% set on = rows|selectattr('enabled')|list %}
+{% set steady = rows|selectattr('state', 'in', ['ok', 'warn'])|list %}
+<div class="tiles">
+  {% call tile('Networks stable', steady|length ~ ' / ' ~ on|length,
+               (rows|length - on|length) ~ ' paused' if rows|length > on|length else '',
+               'down' if down else 'ok' if on and steady|length == on|length else 'idle',
+               down|map(attribute='label')|join(', ') if down else 'All stable' if on and steady|length == on|length else 'Starting' if on else 'All paused') %}{% endcall %}
+  {% call tile('Incidents in 24 hours', fleet.total|num, '',
+               'warn' if fleet.bars[-1].n else 'ok',
+               (fleet.bars[-1].n|num) ~ ' in the last hour' if fleet.bars[-1].n else 'None in the last hour') %}{{ sparkline(fleet, 'All networks') }}{% endcall %}
+  {% set k = rows|selectattr('snap')|map(attribute='snap')|selectattr('kuma')|list %}
+  {% set kbad = k|selectattr('kuma.error')|list|length + (1 if overall_kuma_error else 0) %}
+  {% set kn = k|length + (1 if overall_kuma else 0) %}
+  {{ tile('Uptime Kuma', kn, 'push monitor' ~ ('' if kn == 1 else 's'),
+          'down' if kbad else 'ok' if kn else 'idle',
+          kbad ~ ' failing' if kbad else 'Pushing' if kn else 'Not set up') }}
+</div>
+<div class="cards">
+  {% for r in rows %}
+  <article class="card card-{{ r.state }}">
+    <div class="card-head">
+      <h3><a href="{{ url_for('main.listener_page', listener_id=r.id) }}">{{ r.label }}</a></h3>
+      {{ status(r.state, r.state_label) }}
+    </div>
+    <p class="card-meta"><span>{{ r.interface }}</span>{% if r.snap and r.snap.problem and r.snap.problem != 'starting' %}<span>{{ r.snap.problem }}</span>{% endif %}</p>
+    {% if r.snap and r.snap.down %}<p class="card-alert card-alert-down">{{ r.snap.reason }}</p>{% endif %}
+    {% for d in (r.snap.domains if r.snap else []) %}
+    <dl class="facts domain">
+      <dt>{{ 'PTPv1' if d.name.startswith('v1/') else 'PTPv2' }}</dt><dd>domain {{ d.name[3:] }}{% if d.rate is not none %}, {{ '%.1f'|format(d.rate) }} Sync/s{% endif %}</dd>
+      <dt>Leader</dt><dd>{{ d.leader or 'none' }}{% if d.leader and d.leader_for %} <span class="hint">for {{ d.leader_for|dur }}</span>{% endif %}</dd>
+      <dt>Clock ID</dt><dd class="mono">{{ d.gm or 'not seen yet' }}</dd>
+    </dl>
+    {% else %}{% if r.enabled %}<p class="empty">No PTP seen yet.</p>{% endif %}
+    {% endfor %}
+    {{ sparkline(r.bars, r.label) }}
+  </article>
+  {% endfor %}
+</div>
+<section class="page">
+  <div class="page-head"><h2>Recent problems</h2><a href="{{ url_for('main.events_page') }}">All events</a></div>
+  {% if recent %}{{ event_table(recent) }}{% else %}<p class="empty">None logged.</p>{% endif %}
+</section>
+{% else %}
+<section class="page">
+  <div class="page-head"><h2>Nothing to watch yet</h2></div>
+  <p class="lede">Add a VLAN with a PTP listener, or a listener on an interface that is already there.</p>
+  <p><a href="{{ url_for('network.network_page') }}">Go to Network</a></p>
+</section>
+{% endif %}
+</div>
+{% endblock %}

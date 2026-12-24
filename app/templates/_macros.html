@@ -1,0 +1,68 @@
+{% macro status(state, label) %}
+<span class="status status-{{ state }}">
+  {% if state == 'ok' %}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+  {% elif state == 'down' %}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  {% elif state == 'warn' %}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v6M8 12.5v.5"/></svg>
+  {% else %}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>{% endif %}
+  {{ label }}
+</span>
+{% endmacro %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+
+{# 24 hourly bars of incidents, oldest on the left, with a text summary for
+   screen readers and a hover title per bar. #}
+{% macro sparkline(spark, what) %}
+<div class="spark" role="img" aria-label="{{ what }}: {{ spark.total|num }} incidents in the last 24 hours, at most {{ spark.max|num }} in one hour">
+  <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+    <line class="spark-base" x1="0" y1="27.5" x2="120" y2="27.5"/>
+    {% for b in spark.bars %}
+    <g class="spark-hit"><title>{% if b.ago == 0 %}The last hour{% else %}{{ b.ago }} to {{ b.ago + 1 }} hours ago{% endif %}: {{ b.n|num }} incident{{ '' if b.n == 1 else 's' }}</title>
+      <rect class="spark-slot" x="{{ loop.index0 * 5 }}" y="0" width="5" height="28"/>
+      {% if b.n %}<rect class="spark-bar{% if b.ago == 0 %} now{% endif %}" x="{{ loop.index0 * 5 + 0.5 }}" y="{{ 27 - b.h }}" width="4" height="{{ b.h }}" rx="1"/>{% endif %}
+    </g>
+    {% endfor %}
+  </svg>
+  <div class="spark-axis" aria-hidden="true"><span>24 h ago</span><span>{{ spark.total|num }} incident{{ '' if spark.total == 1 else 's' }}</span><span>now</span></div>
+</div>
+{% endmacro %}
+
+{% macro tile(label, value, note, state, state_label) %}
+<div class="tile tile-{{ state }}">
+  <p class="tile-label">{{ label }}</p>
+  <p class="tile-value">{{ value }}</p>
+  <p class="tile-state">{{ status(state, state_label) }}</p>
+  {% if note %}<p class="tile-note">{{ note }}</p>{% endif %}
+  {{ caller() if caller }}
+</div>
+{% endmacro %}
+
+{% macro event_table(rows, show_label=True) %}
+<div class="table-wrap"><table class="data">
+  <thead><tr><th scope="col">Time</th>{% if show_label %}<th scope="col">Network</th>{% endif %}<th scope="col">Event</th><th scope="col">Details</th></tr></thead>
+  <tbody>
+  {% for e in rows %}
+  <tr class="{{ e.level }}">
+    <td class="nowrap mono">{{ e.ts|when }}</td>
+    {% if show_label %}<td class="nowrap">{{ e.label or '' }}</td>{% endif %}
+    <th scope="row">{{ e.event }}</th>
+    <td>{{ e.message }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endmacro %}
+
+{# Address mode + address, shared by the add and edit forms. #}
+{% macro address_fields(id, mode='linklocal', address='') %}
+<label>Address on this VLAN
+  <select name="mode" data-shows="static" data-target="#{{ id }}">
+    <option value="linklocal"{% if mode == 'linklocal' %} selected{% endif %}>Automatic (169.254.x.x)</option>
+    <option value="static"{% if mode == 'static' %} selected{% endif %}>Fixed address</option>
+    <option value="none"{% if mode == 'none' %} selected{% endif %}>None</option>
+  </select>
+</label>
+<label id="{{ id }}">Fixed address
+  <input name="address" value="{{ address or '' }}" placeholder="10.10.20.250/24" maxlength="18" autocomplete="off">
+</label>
+{% endmacro %}

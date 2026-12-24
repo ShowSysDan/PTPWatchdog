@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="t">
+  <title id="t">PTPWatchdog</title>
+  <circle cx="32" cy="32" r="31" fill="#19b4bd"/>
+  <circle cx="32" cy="32" r="28.5" fill="none" stroke="#14202b" stroke-width="1.5" opacity=".35"/>
+  <clipPath id="c"><circle cx="32" cy="32" r="31"/></clipPath>
+  <g clip-path="url(#c)">
+    <!-- head + neck -->
+    <path fill="#c98a4b" d="M14 64 L15 44 C15 36 17 31 20 27 L19 9 L30 21 C34 21 39 23 42 27 L53 30 C57 31 58 35 56 38 L45 41 C43 44 39 47 36 49 L40 64 Z"/>
+    <!-- dark saddle on the back of the neck and the ear -->
+    <path fill="#3a2514" d="M14 64 L15 44 C15 36 17 31 20 27 L19 9 L25 15 C23 22 22 30 23 38 C24 46 22 56 24 64 Z"/>
+    <!-- inner ear -->
+    <path fill="#7a4a24" d="M21 14 L27 20.5 L22.5 24 Z"/>
+    <!-- black muzzle -->
+    <path fill="#22160c" d="M42.5 27.2 L53 30 C57 31 58 35 56 38 L45 41 C42.8 38.5 42 33 42.5 27.2 Z"/>
+    <path fill="none" stroke="#c98a4b" stroke-width=".9" stroke-linecap="round" d="M55 38.2 L47.5 39.6"/>
+    <circle cx="55.4" cy="33" r="2.2" fill="#0b0b0b"/>
+    <!-- eye -->
+    <circle cx="38" cy="29.5" r="1.6" fill="#14202b"/>
+    <circle cx="38.5" cy="29" r=".5" fill="#fff"/>
+    <!-- collar and tag -->
+    <path fill="#14202b" d="M14.6 49 C22 51.5 31 52.5 38.3 51 L39.3 55 C31 56.8 22 56 14.4 53.4 Z"/>
+    <circle cx="30" cy="58.3" r="2.6" fill="#fbb315"/>
+    <!-- clock face behind the muzzle, hands at ten past ten -->
+    <circle cx="50" cy="14.5" r="9" fill="#fff" stroke="#14202b" stroke-width="2"/>
+    <path fill="none" stroke="#14202b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M46.4 11.6 L50 14.5 L54.2 10.4"/>
+    <circle cx="50" cy="14.5" r="1.1" fill="#dc3c3d"/>
+  </g>
+</svg>

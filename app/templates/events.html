@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "_macros.html" import event_table with context %}
+{% block title %}Events | PTPWatchdog{% endblock %}
+{% block live %}{% if not before %} data-live="{{ request.full_path }}"{% endif %}{% endblock %}
+{% block content %}
+<section class="page">
+  <div class="page-head"><h1>Events</h1></div>
+  <form class="add" method="get">
+    <label>Network
+      <select name="listener"><option value="">All</option>
+        {% for l in listeners %}<option value="{{ l.id }}"{% if l.id == listener %} selected{% endif %}>{{ l.label }}</option>{% endfor %}</select></label>
+    <label>Show
+      <select name="level"><option value="">Everything</option>
+        <option value="problems"{% if level == 'problems' %} selected{% endif %}>Problems only</option>
+        <option value="changes"{% if level == 'changes' %} selected{% endif %}>Sign-ins and changes</option></select></label>
+    <label>Text
+      <input name="q" value="{{ q }}" maxlength="100" placeholder="address, clock ID, event"></label>
+    <button type="submit">Filter</button>
+  </form>
+  <div data-live-region="events">
+  {% if rows %}{{ event_table(rows) }}{% else %}<p class="empty">No events match.</p>{% endif %}
+  <p class="pager">
+    {% if before %}<a href="{{ url_for('main.events_page', listener=listener, level=level or none, q=q or none) }}">Newest</a>{% endif %}
+    {% if more %}<a href="{{ url_for('main.events_page', listener=listener, level=level or none, q=q or none, before=more) }}">Older</a>{% endif %}
+  </p>
+  </div>
+</section>
+{% endblock %}

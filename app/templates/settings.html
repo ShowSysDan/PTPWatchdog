@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf with context %}
+{% block title %}Settings | PTPWatchdog{% endblock %}
+{% block content %}
+<section class="page">
+  <div class="page-head"><h1>Settings</h1></div>
+  <p class="meta"><span>Changes apply at once, no restart needed.</span></p>
+  {% if syslog_error %}<p class="note">Syslog is failing: {{ syslog_error }}</p>{% endif %}
+  {% if kuma_error %}<p class="note">The overall Uptime Kuma push is failing: {{ kuma_error }}</p>{% endif %}
+
+  <form method="post" action="{{ url_for('settings.settings_save') }}" class="settings-form">
+    {{ csrf() }}
+    {% for group, specs in groups %}
+    <fieldset>
+      <legend>{{ group }}</legend>
+      {% if group == 'Detection' %}<p class="hint">Defaults for every listener. A listener can have its own on its page.</p>{% endif %}
+      {% for s in specs %}
+      <div class="field{% if s.key in errors %} bad{% endif %}">
+        {% if s.kind == 'bool' %}
+        <label class="check"><input type="checkbox" name="{{ s.key }}" value="1" {% if values[s.key] %}checked{% endif %}> {{ s.label }}</label>
+        {% else %}
+        <label for="f-{{ s.key }}">{{ s.label }}</label>
+        <div class="control">
+          {% if s.kind == 'choice' %}
+          <select id="f-{{ s.key }}" name="{{ s.key }}">
+            {% for c in s.choices %}<option value="{{ c }}" {% if values[s.key] == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+          </select>
+          {% elif s.secret %}
+          <input id="f-{{ s.key }}" name="{{ s.key }}" type="password" autocomplete="off" maxlength="500"
+                 placeholder="{{ 'set, leave blank to keep' if is_set[s.key] else 'not set' }}">
+          {% if is_set[s.key] %}<label class="check"><input type="checkbox" name="{{ s.key }}_clear" value="1"> Remove</label>{% endif %}
+          {% elif s.kind in ('int', 'float') %}
+          <input id="f-{{ s.key }}" name="{{ s.key }}" type="number" step="{{ '1' if s.kind == 'int' else 'any' }}"
+                 min="{{ s.lo }}" max="{{ s.hi }}" value="{{ '%g'|format(values[s.key]) if values[s.key] is number else values[s.key] }}" required class="num">
+          {% else %}
+          <input id="f-{{ s.key }}" name="{{ s.key }}" value="{{ values[s.key] }}" autocomplete="off" maxlength="253">
+          {% endif %}
+          {% if s.unit %}<span class="unit">{{ s.unit }}</span>{% endif %}
+        </div>
+        {% endif %}
+        {% if s.help %}<p class="hint">{{ s.help }}</p>{% endif %}
+      </div>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+    <button type="submit">Save settings</button>
+  </form>
+
+  <form method="post" action="{{ url_for('settings.syslog_test') }}" class="syslog-test">
+    {{ csrf() }}<button type="submit" class="quiet">Send a test line to syslog</button>
+    <span class="hint">Uses the saved settings. Save first if you changed them.</span>
+  </form>
+</section>
+{% endblock %}
