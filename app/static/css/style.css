@@ -157,7 +157,7 @@ table.data { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
 .data thead a.sort.active { color: var(--ink); font-weight: 600; }
 .data .n { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0; padding-left: 0.9rem; }
 .data td:last-child, .data th:last-child { padding-right: 0; }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; }
 .flag { display: block; font-size: 0.9rem; }
 .alias { font-weight: 400; color: var(--ink-2); margin-left: 0.6rem; white-space: normal; }
 abbr[title] { text-decoration: none; border-bottom: 1px dotted var(--axis); cursor: help; }
