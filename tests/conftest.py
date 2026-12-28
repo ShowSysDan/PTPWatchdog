@@ -27,6 +27,23 @@ CREATE TABLE shared.app_sessions (
     sid TEXT PRIMARY KEY, user_id INTEGER REFERENCES shared.users(id) ON DELETE CASCADE,
     data TEXT NOT NULL DEFAULT '{}', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP, expires_at TIMESTAMP NOT NULL);
+CREATE TABLE shared.app_registry (              -- from here on: as its APP_ACCESS_GUIDE.md describes
+    app_key TEXT PRIMARY KEY CHECK (app_key ~ '^[a-z][a-z0-9_-]{1,39}$'),
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80), description TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '' CHECK (url = '' OR url ~ '^https?://'), version TEXT NOT NULL DEFAULT '',
+    registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE shared.app_access (
+    app_key TEXT REFERENCES shared.app_registry ON DELETE CASCADE,
+    user_id INTEGER REFERENCES shared.users(id) ON DELETE CASCADE, PRIMARY KEY (app_key, user_id));
+CREATE VIEW shared.app_access_check AS
+    SELECT app_key, user_id, (reason = 'ok')::int AS can_access,
+           (reason = 'ok' AND is_app_admin = 1)::int AS is_admin, reason, must_change_password
+    FROM (SELECT r.app_key, u.id AS user_id, u.is_app_admin, u.must_change_password,
+                 CASE WHEN u.is_locked = 1 THEN 'locked' WHEN u.pending_approval = 1 THEN 'pending'
+                      WHEN u.is_app_user = 0 AND u.is_app_admin = 0 THEN 'not_app_user'
+                      WHEN a.user_id IS NULL THEN 'no_access' ELSE 'ok' END AS reason
+          FROM shared.app_registry r CROSS JOIN shared.users u
+          LEFT JOIN shared.app_access a ON a.app_key = r.app_key AND a.user_id = u.id) x;
 """
 
 

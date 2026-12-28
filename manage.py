@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 from app import db  # noqa: E402
-from app.services import egress, importer  # noqa: E402
+from app.services import access, egress, importer  # noqa: E402
 from config import Config  # noqa: E402
 
 CANT_CONNECT, NOT_READY = 2, 3            # exit codes, install.sh asks again for the first
@@ -29,8 +29,28 @@ def check() -> int:
         print("\n".join("  " + line for line in missing))
         return NOT_READY
     db.migrate()
-    people = db.query("SELECT COUNT(*) AS n FROM %s.users WHERE is_app_user = 1 AND is_app_admin = 1"
-                      % db.ident(Config.AUTH_DB_SCHEMA))[0]["n"]
+    missing, enforced = db.problems(Config.AUTH_DB_SCHEMA, db.ACCESS_LIST), access.enforced()
+    if missing:
+        print("PTPWatchdog cannot use the access list of 321Theater (version 3.110.0 or newer is necessary)."
+              " As a PostgreSQL superuser, do this in that database:")
+        print("\n".join("  " + line for line in missing))
+        if enforced:
+            print("Users cannot sign in before this is correct.")
+            return NOT_READY
+        print("Users can sign in without the list at this time.")
+    problem = access.config_problem(Config.THEATER_APP_KEY, Config.AUTH_DB_SCHEMA, Config.PUBLIC_URL)
+    if problem:
+        print(problem)
+    schema = db.ident(Config.AUTH_DB_SCHEMA)
+    if not missing and not db.query("SELECT 1 FROM %s.app_registry WHERE app_key = %%s" % schema,
+                                    (Config.THEATER_APP_KEY,)):
+        print("PTPWatchdog is not in the Connected Apps of 321Theater. PTPWatchdog adds its name when it starts.")
+    if enforced:
+        people = db.query("SELECT COUNT(*) AS n FROM %s.app_access_check WHERE app_key = %%s AND can_access = 1"
+                          " AND is_admin = 1" % schema, (Config.THEATER_APP_KEY,))[0]["n"]
+    else:
+        people = db.query("SELECT COUNT(*) AS n FROM %s.users WHERE is_app_user = 1 AND is_app_admin = 1"
+                          % schema)[0]["n"]
     print("The database is prepared. Schema: %s. Schema with the accounts: %s."
           % (Config.DATABASE_SCHEMA, Config.AUTH_DB_SCHEMA))
     known = db.query("SELECT COUNT(*) AS n FROM listeners")[0]["n"]
@@ -38,8 +58,9 @@ def check() -> int:
         print("This schema contains %d listeners, and this machine will use them. Make sure that no other "
               "PTPWatchdog uses this schema (DATABASE_SCHEMA)." % known)
     if not people:
-        print("No account is app user and app admin. Thus, no user can make changes. To set the two "
-              "boxes, open 321Theater, Settings, Users.")
+        print("No account is an admin of PTPWatchdog. Thus, no user can make changes. " +
+              ("In 321Theater, give a user App Admin and access to PTPWatchdog." if enforced else
+               "To set App User and App Admin, open 321Theater, Settings, Users."))
     return 0
 
 

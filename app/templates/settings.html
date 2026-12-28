@@ -56,5 +56,25 @@
     <span class="hint">This button sets the overall monitor to down for 15 seconds. For a test of one network, open the page of that network.</span>
   </form>
   {% endif %}
+
+  <h2>Access list of 321Theater</h2>
+  {% if access.enforced %}
+  <p>321Theater controls who can open PTPWatchdog and who is an admin. To change this, open <em>Settings → Connected Apps</em> in 321Theater.</p>
+  {% else %}
+  <p>PTPWatchdog does not use the access list at this time. All users with <em>App User</em> in 321Theater can open PTPWatchdog.</p>
+  {% if access.error %}
+  <p class="note">{{ access.error }}. 321Theater must have version 3.110.0 or newer. To find the rights that are not set, do this command on the server: <code>venv/bin/python manage.py check</code></p>
+  {% else %}
+  <p>To select the users, open <em>Settings → Connected Apps</em> in 321Theater and find PTPWatchdog. Then use the access list here.</p>
+  {% if access.refused %}<p class="note">These users can sign in at this time, but they are not in the access list: {{ access.refused[:50]|join(', ') }}{% if access.refused|length > 50 %} and {{ access.refused|length - 50 }} more{% endif %}.</p>
+  {% else %}<p>All users who can sign in at this time are in the access list.</p>{% endif %}
+  {% if access.mine %}
+  <form method="post" action="{{ url_for('settings.access_list_on') }}" data-confirm="Use the access list of 321Theater? PTPWatchdog then refuses all users who are not in the list. You cannot set this back in PTPWatchdog.">
+    {{ csrf() }}<button type="submit">Use the access list</button>
+  </form>
+  {% elif access.why %}<p class="note">{{ access.why }}</p>
+  {% else %}<p class="note">Your account is not an admin in the access list. In 321Theater, give your account <em>App Admin</em> and access to PTPWatchdog. Then open this page again.</p>{% endif %}
+  {% endif %}
+  {% endif %}
 </section>
 {% endblock %}

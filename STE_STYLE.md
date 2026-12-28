@@ -120,14 +120,15 @@ Use these nouns. Do not use a different noun for the same item (rule 1.11).
 | down, up, stable (the status of a network) | bad, good, OK |
 | test alert, push URL, monitor (in Uptime Kuma) | probe |
 | network helper (the root service) | daemon, agent |
-| admin (app user and app admin), user | superuser (only for PostgreSQL) |
+| admin, user | superuser (only for PostgreSQL) |
+| access list (of 321Theater) | whitelist, permissions |
 | event log, syslog, journal | logs (only for all of them together) |
 | default (the value of a setting before you change it) | standard value |
 | firewall, rule, schema, database, token, heartbeat | |
 
 ### 3.2 Technical verbs (rule 1.12, category 2: computer processes)
 
-click, connect, copy, import, install, listen, monitor, open, pause, reload,
+click, connect, copy, ignore, import, install, listen, monitor, open, pause, reload,
 restart, resume, save, select, sign in, sign out, start, stop, type, update, write.
 
 Use an approved verb when there is one (rule 1.12): write "show", not "display".

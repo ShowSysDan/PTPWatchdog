@@ -90,6 +90,13 @@ class Listener:
         self.kuma: KumaNotifier | None = None
         self.started = time.monotonic()
         self.status, self.message = "starting", ""
+        self.ignore_until, self.ignored = row.get("ignore_until"), False
+
+
+def ignored(row: dict) -> bool:
+    """Uptime Kuma hears "up" for this listener, whatever its state. (.get: the
+    kept copy of the configuration can be from an older version.)"""
+    return time.time() < (row.get("ignore_until") or 0)
 
 
 def _open_socket(port: int, interface: str, ifindex: int) -> socket.socket:
@@ -181,6 +188,7 @@ class Watcher(threading.Thread):
                 lst.log.info("event=started interface=%s", lst.interface)
             lst.label = lst.log.label = row["label"]
             lst.monitor.cfg = cfg
+            lst.ignore_until = row.get("ignore_until")
             self._set_kuma(lst, row["kuma_url"], values)
         try:
             self.overall = self._kuma(self.overall, values["kuma_url"], values, "overall")
@@ -311,18 +319,38 @@ class Watcher(threading.Thread):
         for lst in self.listeners.values():
             status, msg = lst.monitor.tick(now, fault=lst.problem or None)
             lst.status, lst.message = status, msg
-            if lst.kuma and status != "starting":
+            self._check_ignored(lst)
+            if lst.kuma and lst.ignored:       # also while starting: its monitor stays up
+                lst.kuma.update("up", ("Ignored in PTPWatchdog. Real status: %s. %s" % (status, msg))[:250])
+            elif lst.kuma and status != "starting":
                 lst.kuma.update(status, msg)
             lst.log.release(now)
         if self.overall:
-            all_ = self.listeners.values()
+            all_ = [x for x in self.listeners.values() if not x.ignored]
             down, n = [x.label for x in all_ if x.status == "down"], len(all_)
+            skipped = [x.label for x in self.listeners.values() if x.ignored]
+            note = ". Ignored: " + ", ".join(skipped) if skipped else ""
             if down:
-                self.overall.update("down", ("PTP unstable on: " + ", ".join(down))[:250])
-            elif not n:                        # nothing watched: no heartbeat, so Kuma notices
+                self.overall.update("down", ("PTP unstable on: " + ", ".join(down) + note)[:250])
+            elif not self.listeners:           # nothing watched: no heartbeat, so Kuma notices
                 self.overall.update(None, "")
-            elif all(x.status == "up" for x in all_):
-                self.overall.update("up", "PTP stable on %d network%s" % (n, "" if n == 1 else "s"))
+            elif all(x.status == "up" for x in all_):      # or all of them are ignored
+                self.overall.update("up", (("PTP stable on %d network%s" % (n, "" if n == 1 else "s")
+                                            if n else "All networks are ignored") + note)[:250])
+
+    @staticmethod
+    def _check_ignored(lst: Listener) -> None:
+        """The time runs out here, without the database. Both ends are events, so
+        the log explains why Uptime Kuma stayed up."""
+        now_ignored = ignored({"ignore_until": lst.ignore_until})
+        if now_ignored != lst.ignored:
+            lst.ignored = now_ignored
+            if now_ignored:
+                left = lst.ignore_until - time.time()
+                lst.log.warning("event=kuma_ignored for=%s status=%s",
+                                "unlimited" if left == float("inf") else "%.0fs" % left, lst.status)
+            else:
+                lst.log.info("event=kuma_ignore_ended status=%s", lst.status)
 
     @staticmethod
     def _describe(lst: Listener, now: float) -> dict:

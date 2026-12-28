@@ -8,6 +8,9 @@
 </span>
 {% endmacro %}
 
+{# r.ignored: the listener's row, prepared by main._rows() #}
+{% macro ignored_text(r) %}PTPWatchdog ignores this network for Uptime Kuma {% if r.ignore_forever %}until an admin stops this{% else %}until {{ r.ignore_until|when }}{% endif %}.{% endmacro %}
+
 {% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
 
 {# 24 hourly bars of incidents, oldest on the left, with a text summary for

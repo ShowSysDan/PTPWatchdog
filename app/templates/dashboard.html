@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status, sparkline, tile, event_table with context %}
+{% from "_macros.html" import status, sparkline, tile, event_table, ignored_text with context %}
 {% block title %}{% set bad = rows|selectattr('state', 'equalto', 'down')|list|length %}{{ '(%d down) '|format(bad) if bad }}Overview | PTPWatchdog{% endblock %}
 {% block body_class %}wide{% endblock %}
 {% block live %} data-live="{{ url_for('main.dashboard') }}"{% endblock %}
@@ -21,7 +21,8 @@
   {% set k = rows|selectattr('snap')|map(attribute='snap')|selectattr('kuma')|list %}
   {% set kbad = k|selectattr('kuma.error')|list|length + (1 if overall_kuma_error else 0) %}
   {% set kn = k|length + (1 if overall_kuma else 0) %}
-  {{ tile('Uptime Kuma', kn, 'push monitor' ~ ('' if kn == 1 else 's'),
+  {% set quiet = rows|selectattr('ignored')|list|length %}
+  {{ tile('Uptime Kuma', kn, 'push monitor' ~ ('' if kn == 1 else 's') ~ (', ' ~ quiet ~ ' network' ~ ('' if quiet == 1 else 's') ~ ' ignored' if quiet else ''),
           'down' if kbad else 'ok' if kn else 'idle',
           kbad ~ ' failing' if kbad else 'Pushing' if kn else 'Not set up') }}
 </div>
@@ -34,6 +35,7 @@
     </div>
     <p class="card-meta"><span>{{ r.interface }}</span>{% if r.snap and r.snap.problem and r.snap.problem != 'starting' %}<span>{{ r.snap.problem }}</span>{% endif %}</p>
     {% if r.snap and r.snap.down %}<p class="card-alert card-alert-down">{{ r.snap.reason }}</p>{% endif %}
+    {% if r.ignored %}<p class="card-alert card-alert-warn">{{ ignored_text(r) }}</p>{% endif %}
     {% for d in (r.snap.domains if r.snap else []) %}
     <dl class="facts domain">
       <dt>{{ 'PTPv1' if d.name.startswith('v1/') else 'PTPv2' }}</dt><dd>domain {{ d.name[3:] }}{% if d.rate is not none %}, {{ '%.1f'|format(d.rate) }} Sync/s{% endif %}</dd>

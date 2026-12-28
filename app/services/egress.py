@@ -5,11 +5,13 @@ routing.
 """
 from __future__ import annotations
 
+import fcntl
 import http.client
 import ipaddress
 import os
 import socket
 import ssl
+import struct
 import urllib.parse
 
 _interface = ""
@@ -18,6 +20,18 @@ _interface = ""
 def configure(interface: str) -> None:
     global _interface
     _interface = interface
+
+
+def address() -> str:
+    """The IPv4 address of the management interface now, or ''."""
+    if not _interface:
+        return ""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:                                   # SIOCGIFADDR: a struct ifreq, the address at byte 20
+            reply = fcntl.ioctl(sock.fileno(), 0x8915, struct.pack("256s", _interface.encode()))
+        except OSError:
+            return ""
+    return socket.inet_ntoa(reply[20:24])
 
 
 def tie(sock: socket.socket) -> None:

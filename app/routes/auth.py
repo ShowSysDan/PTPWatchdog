@@ -5,9 +5,11 @@ Sign-in with the family's shared accounts, and the app-wide before_request hooks
     trusted. PTPWatchdog keeps its own verdict in the session, and reads the
     account again when that is missing, someone else's or 5 minutes old, and
     for every change (anything but a GET).
-  * is_app_user lets an account look, is_app_admin also change things
-    (services/auth_service.py). An account without access gets a page saying
-    so and stays signed in to the other apps.
+  * 321Theater's access list decides who gets in and who is an admin, checked on
+    every request (services/access.py). Until an admin has switched it on, the
+    account's own is_app_user and is_app_admin do (services/auth_service.py). An
+    account without access gets a page saying so and stays signed in to the
+    other apps.
   * The shared tables can't be read: 503, never "signed out" or "let in".
   * Every POST carries the session's CSRF token (hidden form field, or the
     X-CSRF-Token header).
@@ -24,7 +26,7 @@ from flask import (Blueprint, abort, flash, g, jsonify, redirect, render_templat
 
 from app.db import DatabaseUnavailable
 from app.extensions import limiter
-from app.services import auth_service, session_service
+from app.services import access, auth_service, session_service
 from app.services.session_service import VERDICT_KEY
 
 auth_bp = Blueprint("auth", __name__)
@@ -97,6 +99,14 @@ def _current(fresh: bool = False) -> dict | None:
     return v
 
 
+def _access(v: dict, fresh: bool) -> tuple[str, bool]:
+    """(why this account may not come in or '', is it an admin)"""
+    if not access.enforced():
+        return v["denied"], bool(v["admin"])
+    answer = access.check(v["uid"], fresh)
+    return access.denied(answer), answer.is_admin
+
+
 def init_auth(app) -> None:
 
     @app.before_request
@@ -106,18 +116,20 @@ def init_auth(app) -> None:
             raise DatabaseUnavailable(session.unavailable)
         if (request.endpoint or "") in _PUBLIC_ENDPOINTS:
             return None
-        v = _current(fresh=request.method not in ("GET", "HEAD", "OPTIONS"))
+        change = request.method not in ("GET", "HEAD", "OPTIONS")
+        v = _current(fresh=change)
         if v is None:
             if _wants_json():
                 return jsonify({"error": "Sign-in required"}), 401
             return redirect(url_for("auth.login", next=request.full_path.rstrip("?")
                                     if request.method == "GET" else None))
-        if v["denied"]:
+        denied, admin = _access(v, fresh=change)
+        if denied:
             if _wants_json():
-                return jsonify({"error": v["denied"]}), 403
-            return render_template("login.html", denied=v["denied"]), 403
-        g.user = {"username": v["username"], "name": v["name"], "is_admin": bool(v["admin"]),
-                  "must_change_password": v["must_change_password"]}
+                return jsonify({"error": denied}), 403
+            return render_template("login.html", denied=denied), 403
+        g.user = {"id": v["uid"], "username": v["username"], "name": v["name"], "is_admin": admin,
+                  "must_change_password": v["must_change_password"] and not access.enforced()}
         return None
 
     @app.before_request
@@ -152,7 +164,8 @@ def login_post():
     username = request.form.get("username", "").strip()
     next_url = safe_next(request.form.get("next", ""))
     user = auth_service.verify(username, request.form.get("password", ""))
-    denied = auth_service.denied(user) if user else ""
+    # Only after the password: the answer must not tell a stranger which accounts exist.
+    denied, admin = _access(_verdict(user), fresh=True) if user else ("", False)
     if not user or denied:
         audit.warning("LOGIN_%s user=%r ip=%s", "DENIED" if denied else "FAIL", username[:64],
                       request.remote_addr)
@@ -170,7 +183,7 @@ def login_post():
                    must_change_password=user["must_change_password"],
                    _csrf_token=secrets.token_hex(32))
     session[VERDICT_KEY] = _verdict(user)
-    audit.info("LOGIN user=%r ip=%s admin=%s", user["username"], request.remote_addr, user["is_app_admin"])
+    audit.info("LOGIN user=%r ip=%s admin=%s", user["username"], request.remote_addr, admin)
     return redirect(next_url or url_for("main.dashboard"))
 
 

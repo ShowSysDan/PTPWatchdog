@@ -1,6 +1,8 @@
 -- PTPWatchdog's own tables, in DATABASE_SCHEMA (the search_path). Runs at every
 -- start: every statement must stay IF NOT EXISTS. A new column goes in the
--- CREATE TABLE and in an ALTER TABLE ... ADD COLUMN IF NOT EXISTS below it.
+-- CREATE TABLE and in an ALTER TABLE below it, inside a check like the one for
+-- ignore_until: ALTER locks the table even when the column is there, so a running
+-- pg_dump would keep everybody out.
 -- Times are Unix seconds (UTC). Accounts are not here: they are in the shared
 -- schema, which 321Theater owns.
 
@@ -19,8 +21,15 @@ CREATE TABLE IF NOT EXISTS listeners (
     forget_after   DOUBLE PRECISION,
     startup_grace  DOUBLE PRECISION,
     ignore_seq     BOOLEAN,
+    ignore_until   DOUBLE PRECISION,           -- Uptime Kuma hears "up" until then, 'infinity' = until stopped
     created_at     DOUBLE PRECISION NOT NULL
 );
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'listeners'::regclass
+                   AND attname = 'ignore_until' AND NOT attisdropped) THEN
+        ALTER TABLE listeners ADD COLUMN ignore_until DOUBLE PRECISION;
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS listeners_label ON listeners (lower(label));
 
 -- The VLAN interfaces, as last set up in the web UI. The root helper makes them

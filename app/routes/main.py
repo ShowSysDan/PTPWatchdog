@@ -21,6 +21,12 @@ _LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
 _IFACE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$")
 
 
+# How long Uptime Kuma can be told "up" (listener_ignore), in seconds.
+IGNORE_FOR = {"1h": ("1 hour", 3600.0), "4h": ("4 hours", 14400.0), "12h": ("12 hours", 43200.0),
+              "24h": ("24 hours", 86400.0), "7d": ("7 days", 604800.0),
+              "on": ("Until I stop it", float("inf"))}
+
+
 # ---- shared with routes/network.py ---------------------------------------------------
 
 def check_label(label: str, but=None) -> str:
@@ -90,6 +96,8 @@ def _rows() -> list[dict]:
     for r in rows:
         r["snap"] = snaps.get(r["id"]) if r["enabled"] else None
         r["state"], r["state_label"] = _state(r, r["snap"])
+        r["ignored"] = bool(r["enabled"]) and watcher.ignored(r)
+        r["ignore_forever"] = r["ignore_until"] == float("inf")
         r["bars"] = _bars(hourly.get(r["id"]))
     return rows
 
@@ -123,6 +131,7 @@ def listener_page(listener_id, errors=None, submitted=None):
     _listener(listener_id)
     row = next(r for r in _rows() if r["id"] == listener_id)
     return render_template("listener.html", r=row, specs=settings.PER_LISTENER,
+                           ignore_for=[(k, v[0]) for k, v in IGNORE_FOR.items()],
                            defaults=settings.load(), errors=errors or {}, submitted=submitted,
                            log=events.search(listener_id=listener_id, limit=50))
 
@@ -197,6 +206,26 @@ def listener_toggle(listener_id):
     return redirect(url_for("main.listener_page", listener_id=listener_id))
 
 
+@main_bp.post("/listeners/<int:listener_id>/ignore")
+@admin_required
+def listener_ignore(listener_id):
+    """Keep Uptime Kuma up for a while (tests, work on the network), or stop that.
+    The monitoring, the event log and syslog go on as usual."""
+    row, choice = _listener(listener_id), request.form.get("for", "")
+    if choice != "stop" and choice not in IGNORE_FOR:
+        abort(400, "Select a time from the list.")
+    until = None if choice == "stop" else time.time() + IGNORE_FOR[choice][1]
+    db.execute("UPDATE listeners SET ignore_until = %s WHERE id = %s", (until, listener_id))
+    audit.warning("LISTENER_IGNORE%s label=%r for=%s actor=%s", "_STOP" if until is None else "",
+                  row["label"], choice, actor())
+    live.refresh()
+    if until is None:
+        flash("Uptime Kuma gets the true status of %s again." % row["label"], "info")
+    else:
+        flash("PTPWatchdog ignores %s for Uptime Kuma. The monitoring and the event log continue." % row["label"], "info")
+    return redirect(url_for("main.listener_page", listener_id=listener_id))
+
+
 @main_bp.post("/listeners/<int:listener_id>/kuma-test")
 @admin_required
 def listener_kuma_test(listener_id):
@@ -239,6 +268,7 @@ def api_status():
         out.append({"id": r["id"], "label": r["label"], "interface": r["interface"],
                     "enabled": bool(r["enabled"]), "state": r["state_label"],
                     "status": r["snap"]["status"] if r["snap"] else None,
+                    "ignored": r["ignored"],
                     "message": r["snap"]["message"] if r["snap"] else "",
                     "domains": r["snap"]["domains"] if r["snap"] else []})
     return jsonify({"watching": watcher.healthy(), "listeners": out})

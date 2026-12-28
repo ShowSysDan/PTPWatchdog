@@ -204,6 +204,27 @@ def get_db():
         yield cur
 
 
+class _Leased:
+    """A pooled connection for code that brings its own SQL: close() gives it back."""
+
+    def __init__(self):
+        self._conn = _get()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            idle = psycopg2.extensions.TRANSACTION_STATUS_IDLE
+            _put(conn, broken=bool(conn.closed) or conn.get_transaction_status() != idle)
+
+
+def lease() -> _Leased:
+    """For services/theater_access.py. Everything else uses get_db()."""
+    return _Leased()
+
+
 def query(sql: str, params=()) -> list[dict]:
     with get_db() as cur:
         cur.execute(sql, params)
@@ -238,7 +259,11 @@ def migrate() -> None:
         logger.info("database ready, schema %s", _schema)
 
 
-def problems(auth_schema: str) -> list[str]:
+_SIGN_IN = (("users", ("SELECT",)), ("app_sessions", ("SELECT", "INSERT", "UPDATE", "DELETE")))
+ACCESS_LIST = (("app_access_check", ("SELECT",)), ("app_registry", ("SELECT", "INSERT", "UPDATE")))
+
+
+def problems(auth_schema: str, tables=_SIGN_IN) -> list[str]:
     """What is missing for sign-in and for our own tables, as lines with the
     GRANT to run. Changes nothing. Raises DatabaseUnavailable when it can't connect."""
     out = []
@@ -259,8 +284,7 @@ def problems(auth_schema: str) -> list[str]:
         elif not one("SELECT has_schema_privilege(%s, 'USAGE')", auth_schema):
             out.append('GRANT USAGE ON SCHEMA %s TO "%s";' % (q, role))
         else:
-            for table, rights in (("users", ("SELECT",)),
-                                  ("app_sessions", ("SELECT", "INSERT", "UPDATE", "DELETE"))):
+            for table, rights in tables:
                 full = "%s.%s" % (q, table)
                 if one("SELECT to_regclass(%s)::text", full) is None:
                     out.append("There is no table %s. 321Theater makes this table." % full)

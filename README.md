@@ -10,7 +10,7 @@ their 321Theater accounts. The settings and the history are in the shared
 PostgreSQL database, in a schema for this application. When that database is
 down, PTPWatchdog continues to monitor the networks.
 
-Current version: **2.0.0**
+Current version: **2.1.0**
 
 ---
 
@@ -96,7 +96,12 @@ GRANT CONNECT, CREATE ON DATABASE <family_db> TO ptpwatchdog;   -- CREATE: its o
 GRANT USAGE ON SCHEMA shared TO ptpwatchdog;
 GRANT SELECT ON shared.users TO ptpwatchdog;
 GRANT SELECT, INSERT, UPDATE, DELETE ON shared.app_sessions TO ptpwatchdog;
+GRANT SELECT ON shared.app_access_check TO ptpwatchdog;
+GRANT SELECT, INSERT, UPDATE ON shared.app_registry TO ptpwatchdog;
 ```
+
+The last two lines are for the access list. 321Theater makes these objects in version
+3.110.0 and newer. Do not give this role write rights on `users` or `app_access`.
 
 Add a line for this machine to `pg_hba.conf`. Then reload PostgreSQL.
 
@@ -146,6 +151,7 @@ Open `http://<address>:5080` and sign in as an admin (refer to *Sign-in*).
 4. Click *Send a test line to syslog* and *Test the Uptime Kuma alert*. Make sure
    that you receive the two messages.
 5. Compare the leader of each network with the leader in Dante Controller.
+6. Set the access list to on (refer to *Sign-in*).
 
 ### Update
 
@@ -160,10 +166,16 @@ after you change the management interface or the web port in `.env`.
 If a package update is not successful, for example without internet, PTPWatchdog
 starts with the installed packages. The journal shows the cause.
 
+### Update from version 2.0.0
+
+The usual update is sufficient, and all users can continue to sign in. To use the
+access list of 321Theater, add the two new database rights (step 1 above). Then do
+the steps in *Sign-in*.
+
 ### Update from version 1.0.0
 
-This update is the one exception. The first restart alone does not start version
-2.0.0, because `.env` has no database.
+This update is the one exception. The first restart alone does not start the new
+version, because `.env` has no database.
 
 1. Make the database role (step 1 above).
 2. Do this command:
@@ -190,23 +202,51 @@ cd ~/PTPWatchdog && venv/bin/python manage.py import /path/to/ptp_watch.ini
 
 ## Sign-in
 
-PTPWatchdog uses the accounts and the sessions of 321Theater. Two boxes in
-321Theater (Settings → Users → Edit) control the access:
+PTPWatchdog uses the accounts and the sessions of 321Theater. 321Theater also has an
+access list, which controls who can open each application. A user must have the two
+items that follow:
 
-| | App user | App user **and** app admin |
+- *App User* or *App Admin* (321Theater, Settings → Users → Edit)
+- Access to PTPWatchdog (321Theater, Settings → Connected Apps)
+
+| | User | Admin (*App Admin*) |
 |---|---|---|
 | Overview, the page of a network, PTP events | Yes | Yes |
 | Sign-ins and changes in the event log | No | Yes |
 | Network page, Settings page, all changes and tests | No | Yes |
 
-- The two boxes are independent. An app admin who is not an app user cannot sign in.
+- *App Admin* alone does not give access to PTPWatchdog.
 - The role in 321Theater has no effect here.
 - PTPWatchdog does not accept an account that is locked or that has no approval.
-- PTPWatchdog reads the access again each 5 minutes, and before each change.
+- A user with a temporary password must first set a new password in 321Theater.
+- PTPWatchdog reads the access list again after 30 seconds, and before each change.
 - When you sign out, you sign out of all the applications of the family.
 - If all the applications use the same parent domain and the same
   `SESSION_COOKIE_DOMAIN`, one sign-in is sufficient for all of them.
 - To change your password, use 321Theater.
+
+**Set the access list to on.** A new application has no users in the access list.
+Thus, PTPWatchdog does not use the list until an admin sets it to on. Before that,
+*App User* alone gives access, and an admin must have *App User* and *App Admin*.
+
+1. In 321Theater, open **Settings → Connected Apps** and find PTPWatchdog.
+2. Select the users. Include your account, with *App Admin*.
+3. In PTPWatchdog, open **Settings** and find *Access list of 321Theater*. The page
+   shows the users who are not in the list.
+4. Click *Use the access list*.
+
+You cannot set the list back to off in PTPWatchdog. If no admin can sign in, give
+access to an admin in 321Theater. If an admin removed PTPWatchdog from *Connected
+Apps*, restart PTPWatchdog first. It then adds its name again, without users.
+
+If 321Theater does not show PTPWatchdog, do this command to find the rights that are
+not set:
+
+```bash
+cd ~/PTPWatchdog && venv/bin/python manage.py check
+```
+
+After you set the rights, PTPWatchdog adds its name in less than two minutes.
 
 ---
 
@@ -267,6 +307,18 @@ overall monitor, which is down when one or more networks are down.
 - A push URL contains a token. PTPWatchdog does not show or record the URL after
   you save it.
 
+**Ignore a network.** For tests or work on a network, open the page of that network,
+select a time and click *Ignore*. The monitor of the network then stays up in Uptime
+Kuma, also when the network is down. The overall monitor does not include the network.
+
+- PTPWatchdog continues to monitor the network. The pages, the event log and syslog
+  show the true status.
+- When the time is completed, Uptime Kuma gets the true status again. To stop before
+  that, click *Stop ignoring*.
+- With *Until I stop it*, there is no limit. Make sure that you stop it after the test.
+- *Pause listening* is different: PTPWatchdog then does not monitor the network, and the
+  heartbeat stops.
+
 **Test.** The button *Test the Uptime Kuma alert* sets the monitor to down for 15
 seconds. Uptime Kuma sends its usual notification. Then the monitor shows the true
 status again. The button for the overall monitor is on the Settings page. The
@@ -291,14 +343,16 @@ application name in the header is PTPWatchdog.
 | `status_down` | error | |
 | `status_up`, `sync_resumed`, `single_leader_again`, `leader_detected`, `grandmaster_detected`, `domain_seen`, `started`, `stopped` | info | |
 | `domain_forgotten`, `kuma_push_failed`, `kuma_push_recovered`, `limit_reached` | warning | |
+| `kuma_ignored` (Uptime Kuma gets the status up for this network) | warning | |
+| `kuma_ignore_ended` | info | |
 | `repeats_held` (the number of lines that were not sent, after 10 lines of one type in one minute) | warning | PTPWatchdog counted them before |
 
 A network is also down when there is no interface, no link, or no Sync.
 This starts after the startup grace time.
 
 Changes in the web UI are also events, for example `VLAN_ADD`, `LISTENER_CHANGE`,
-`MGMT_CHANGE`, `SETTINGS_CHANGE`, `KUMA_TEST`, `LOGIN` and `LOGIN_FAIL`. The line
-gives the name of the user.
+`LISTENER_IGNORE`, `MGMT_CHANGE`, `SETTINGS_CHANGE`, `ACCESS_LIST_ON`, `KUMA_TEST`, `LOGIN`
+and `LOGIN_FAIL`. The line gives the name of the user.
 
 If a network without problems records `sync_missed` continuously, set *Ignore Sync
 sequence gaps* to on for that network.
@@ -310,7 +364,7 @@ sequence gaps* to on for that network.
 | Location | Contents |
 |---|---|
 | PostgreSQL, schema `ptpwatchdog` | `listeners`, `vlans`, `settings`, `events` |
-| PostgreSQL, schema `shared` | Accounts and sessions. 321Theater controls this schema |
+| PostgreSQL, schema `shared` | Accounts, sessions and the access list. 321Theater controls this schema |
 | `.env` | Management interface, web port, and the database connection |
 | `/var/lib/ptpwatchdog/config.json` | A copy of the last listeners and settings, for a start without the database |
 | `/etc/ptpwatchdog/network.json` | The VLAN list of the root helper, for a start without the database |
@@ -336,6 +390,7 @@ PTPWatchdog/
 │   ├── services/kuma.py, syslog_service.py, egress.py, events.py
 │   ├── services/netclient.py    # Talks to the root helper
 │   ├── services/auth_service.py, session_service.py    # Shared accounts and sessions
+│   ├── services/access.py       # The access list, with theater_access.py from 321Theater
 │   ├── services/vlans.py, importer.py
 │   ├── routes/                  # auth, main, network, settings
 │   ├── db.py, schema.sql        # PostgreSQL

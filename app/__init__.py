@@ -29,7 +29,7 @@ def create_app(config_name: str = "default", overrides: dict | None = None) -> F
     app.config.from_object(cfg)
     app.config.update(overrides or {})
 
-    from app.services import egress, events, live, netclient, session_service, settings, watcher
+    from app.services import access, egress, events, live, netclient, session_service, settings, watcher
     from app.services.syslog_service import apply_syslog, configure_logging
     configure_logging(app.debug)
     egress.configure(app.config["MGMT_INTERFACE"])
@@ -40,6 +40,7 @@ def create_app(config_name: str = "default", overrides: dict | None = None) -> F
     settings.on_change(apply_syslog)
     live.load_at_start(app.config["STATE_DIR"])        # also turns syslog on
     events.start()
+    access.start(app)
     limiter.init_app(app)
 
     from app.routes.auth import auth_bp, init_auth

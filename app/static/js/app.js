@@ -43,6 +43,7 @@
     fetch(main.getAttribute("data-live"), { credentials: "same-origin", cache: "no-store" })
       .then(function (r) {
         if (r.redirected && /\/login/.test(r.url)) { window.location.reload(); return null; }
+        if (r.status === 403) { window.location.reload(); return null; }   // access removed: say so
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.text();
       })

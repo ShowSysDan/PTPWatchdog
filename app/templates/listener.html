@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status, sparkline, event_table, csrf with context %}
+{% from "_macros.html" import status, sparkline, event_table, csrf, ignored_text with context %}
 {% block title %}{{ r.label }} | PTPWatchdog{% endblock %}
 {% block live %} data-live="{{ url_for('main.listener_page', listener_id=r.id) }}"{% endblock %}
 {% block content %}
@@ -11,6 +11,7 @@
     {% if r.snap.quiet is not none %}<span>last problem {{ r.snap.quiet|dur }} ago</span>{% endif %}{% endif %}
     <span>Uptime Kuma: {% if not r.kuma_url %}not set{% elif not r.snap or not r.snap.kuma %}set{% elif r.snap.kuma.error %}not successful, {{ r.snap.kuma.error }}{% elif r.snap.kuma.last_ok %}last push {{ r.snap.kuma.last_ok|when }}{% else %}no push at this time{% endif %}</span></p>
   {% if r.snap and r.snap.down %}<p class="note">{{ r.snap.reason }}</p>{% endif %}
+  {% if r.ignored %}<p class="note note-warn">{{ ignored_text(r) }} Its monitor stays up, and the overall monitor does not include this network. The monitoring and the event log continue.</p>{% endif %}
   {{ sparkline(r.bars, r.label) }}
 
   <h2>Clocks</h2>
@@ -36,6 +37,16 @@
     {% if r.kuma_url and r.enabled %}<form method="post" action="{{ url_for('main.listener_kuma_test', listener_id=r.id) }}" data-confirm="Send a test alert to Uptime Kuma? The monitor for {{ r.label }} goes down for 15 seconds. Uptime Kuma sends its usual notifications.">{{ csrf() }}<button type="submit" class="quiet">Test the Uptime Kuma alert</button></form>{% endif %}
     <form method="post" action="{{ url_for('main.listener_remove', listener_id=r.id) }}" data-confirm="Remove the listener {{ r.label }}? PTPWatchdog keeps the interface {{ r.interface }}.">{{ csrf() }}<button type="submit" class="quiet danger">Remove listener</button></form>
   </div>
+  {% if r.enabled and (r.ignored or r.kuma_url or defaults.kuma_url) %}
+  <form method="post" action="{{ url_for('main.listener_ignore', listener_id=r.id) }}" class="inline-form">
+    {{ csrf() }}
+    {% if r.ignored %}<button type="submit" name="for" value="stop">Stop ignoring</button>
+    {% else %}<label for="f-ignore">Ignore in Uptime Kuma for</label>
+    <select id="f-ignore" name="for">{% for key, words in ignore_for %}<option value="{{ key }}">{{ words }}</option>{% endfor %}</select>
+    <button type="submit">Ignore</button>
+    <span class="hint">Use this for tests. Uptime Kuma shows this network as up, also when it is down.</span>{% endif %}
+  </form>
+  {% endif %}
   <details class="more"{% if errors %} open{% endif %}>
     <summary>Name, Uptime Kuma and thresholds</summary>
     <form method="post" action="{{ url_for('main.listener_save', listener_id=r.id) }}" class="settings-form">

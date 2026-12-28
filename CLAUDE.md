@@ -45,6 +45,8 @@ keep `ReadOnlyPaths` and `ProtectHome` in the unit.
 - Nothing may block the watcher thread: syslog, Kuma, the event log and the
   database each have their own thread. The watcher takes its configuration from
   memory (`services/live.py`) and must start and run with PostgreSQL down.
+- An ignored listener tells Uptime Kuma "up" and nothing else changes: pages, event
+  log and syslog keep the true status.
 - After changing listeners or settings call `live.refresh()`.
 - Packet contents are untrusted (`ptp.parse` cleans text; domains and senders
   are capped). Jinja autoescape only, no inline script (CSP).
@@ -54,18 +56,24 @@ keep `ReadOnlyPaths` and `ProtectHome` in the unit.
 - `shared.users` is read only, `shared.app_sessions` rows are read and written;
   321Theater owns both. Never create or alter anything in that schema, and always
   write its name out (`db.ident()`).
-- `is_app_user` = look, plus `is_app_admin` = change (`admin_required`). Never
-  trust flags in the session, another app may have written them: only our own
-  verdict under `session["ptpwatchdog"]`. Shared tables unreadable = 503.
+  Exception: our own row in `shared.app_registry`.
+- Who gets in and who is an admin: 321Theater's view `app_access_check`, read on every
+  request (`services/access.py`). Never rebuild its rule, never put the answer in the
+  session. `services/theater_access.py` is 321Theater's file: replace it, don't edit it.
+- Until an admin switches the list on (Settings page, one way), the old rule applies:
+  `is_app_user` = look, plus `is_app_admin` = change. Never trust flags in the session,
+  another app may have written them: only our own verdict under
+  `session["ptpwatchdog"]`. Shared tables unreadable = 503.
 - Plain app users see no audit events (label NULL) and no Network page.
 
 ## Database
 `app/schema.sql` runs at the first use after every start: `IF NOT EXISTS` only,
-new columns also as `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. Times are Unix
+new columns also as an `ALTER TABLE` that runs only when the column is missing (it
+locks the table, see `ignore_until`). Times are Unix
 seconds, `DOUBLE PRECISION`. `vlans` is a record only: the helper acts on its own
 `network.json`, never on the database.
 
 ## Tests
 `venv/bin/python -m pytest`. `test_ptp.py` engine, `test_netd.py` helper with
 faked commands, `test_app.py` web app and `test_import.py` against a
-real PostgreSQL (`conftest.py` starts one), `test_output.py` syslog and Kuma.
+real PostgreSQL (`conftest.py` starts one), `test_access.py` the access list, `test_output.py` syslog and Kuma.
