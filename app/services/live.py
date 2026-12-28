@@ -20,7 +20,7 @@ import threading
 import time
 
 from app import db
-from app.services import netclient, settings, vlans, watcher
+from app.services import access, netclient, settings, vlans, watcher
 
 logger = logging.getLogger("ptpwatchdog.live")
 audit = logging.getLogger("ptpwatchdog.audit")
@@ -130,6 +130,7 @@ def _run() -> None:
                 audit.warning("DATABASE_BACK")
             lost = False
             vlans.copy_if_due()
+            access.keep_registered()
             if changed:                        # by hand in the database, or it was down at start
                 logger.info("the configuration changed")
                 _apply()

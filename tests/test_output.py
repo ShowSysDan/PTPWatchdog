@@ -164,3 +164,29 @@ def _until(ok):
             return
         time.sleep(0.05)
     raise AssertionError("timed out")
+
+
+def test_ignored_network_stays_up_in_kuma(w, monkeypatch):
+    clock, lines = [5000.0], []
+    monkeypatch.setattr(watcher.time, "time", lambda: clock[0])
+    monkeypatch.setattr(watcher.event_log, "log", lambda level, msg, *a, **k: lines.append(msg % a))
+    good, dead = w.add(1), w.add(2)
+
+    def go(start, seconds):
+        for i in range(int(seconds * 4)):
+            sync(good, i + int((start - 1000) * 4), start + i / 4)
+            w._tick(start + i / 4)
+    dead.ignore_until = 5060.0
+    go(1000, 1)
+    assert dead.kuma.sent == ["up"] and w.overall.sent == []          # good is still starting
+    go(1001, 40)
+    assert dead.status == "down" and dead.kuma.sent == ["up"] and w.overall.sent == ["up"]
+    clock[0] = 5061.0                                                  # the time is over
+    go(1041, 1)
+    assert dead.kuma.sent == ["up", "down"] and w.overall.sent == ["up", "down"]
+    good.ignore_until = dead.ignore_until = float("inf")               # all ignored: up, not silent
+    go(1042, 1)
+    assert dead.kuma.sent[-1] == w.overall.sent[-1] == "up"
+    text = "\n".join(lines)
+    assert "event=kuma_ignored for=60s" in text and "for=unlimited" in text
+    assert "event=kuma_ignore_ended status=down" in text and "event=status_down" in text

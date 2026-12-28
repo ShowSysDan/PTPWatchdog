@@ -221,6 +221,6 @@ systemctl --no-pager --lines=5 status "${APP_NAME}-netd" "${APP_NAME}" || true
 ADDR="$(ip -4 -br addr show dev "$MGMT" | awk '{print $3}' | cut -d/ -f1)"
 echo
 info "The installation is completed. Open http://${ADDR:-<this machine>}:${PORT} and sign in with your 321Theater"
-info "account. Then add your VLANs on the Network page (for this, you must be app user and app admin)."
+info "account. Then add your VLANs on the Network page (for this, you must be an admin of PTPWatchdog)."
 info "To update PTPWatchdog: cd ${APP_DIR} && git pull && sudo systemctl restart ${APP_NAME}"
 info "Logs: sudo journalctl -u ${APP_NAME} -u ${APP_NAME}-netd -f"

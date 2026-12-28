@@ -25,6 +25,11 @@ class Config:
     DATABASE_SCHEMA = os.environ.get("DATABASE_SCHEMA", "").strip() or "ptpwatchdog"
     # The schema with the shared users and app_sessions tables (321Theater's).
     AUTH_DB_SCHEMA = os.environ.get("AUTH_DB_SCHEMA", "").strip() or "shared"
+    # Our name in 321Theater's list of apps (services/access.py). Never change it on
+    # a live machine: another key is a new app, without users.
+    THEATER_APP_KEY = os.environ.get("THEATER_APP_KEY", "").strip() or "ptpwatchdog"
+    # The address shown there. Empty = http://<management address>:<port>.
+    PUBLIC_URL = os.environ.get("PTPWATCHDOG_URL", "").strip()
     # For the copy of the configuration that starts the watcher when the
     # database is down. systemd sets STATE_DIRECTORY.
     STATE_DIR = os.environ.get("STATE_DIRECTORY") or os.path.join(_HERE, "data")

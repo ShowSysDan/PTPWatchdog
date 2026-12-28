@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
 from app.routes.auth import actor, admin_required
-from app.services import kuma, live, settings, watcher
+from app.services import access, kuma, live, settings, watcher
 from app.services.syslog_service import syslog_error
 
 settings_bp = Blueprint("settings", __name__)
@@ -28,7 +28,7 @@ def settings_page(errors=None, submitted=None):
         for spec in settings.SPEC:
             values[spec.key] = submitted.get(spec.key, "")
     return render_template("settings.html", groups=_groups(), values=values, errors=errors or {},
-                           is_set=is_set, syslog_error=syslog_error(),
+                           is_set=is_set, access=access.summary(g.user["id"]), syslog_error=syslog_error(),
                            kuma_error=watcher.overall_kuma_error())
 
 
@@ -47,6 +47,19 @@ def settings_save():
         flash("The settings are saved.", "info")
     else:
         flash("There are no changes.", "info")
+    return redirect(url_for("settings.settings_page"))
+
+
+@settings_bp.post("/settings/access-list")
+@admin_required
+def access_list_on():
+    try:
+        access.switch_on(g.user["id"], actor())
+    except ValueError as exc:
+        flash(str(exc), "error")
+    else:
+        audit.warning("ACCESS_LIST_ON actor=%s", actor())
+        flash("PTPWatchdog uses the access list of 321Theater.", "info")
     return redirect(url_for("settings.settings_page"))
 
 

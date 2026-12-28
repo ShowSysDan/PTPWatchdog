@@ -2,6 +2,9 @@
 Read-only lookups in the shared <AUTH_DB_SCHEMA>.users directory (owned by
 321Theater; PTPWatchdog never writes it).
 
+The rule below is used until an admin switches 321Theater's access list on
+(services/access.py), and can go when no machine needs it any more:
+
   is_app_user    may sign in and look: overview, listeners, PTP events
   is_app_admin   may also change things: network, listeners, settings, and see
                  who signed in and changed what

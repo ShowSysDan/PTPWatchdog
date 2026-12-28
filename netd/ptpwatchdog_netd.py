@@ -55,7 +55,7 @@ import tempfile
 import threading
 import time
 
-VERSION = "2.0.0"                 # same as app/__version__.py (a test checks)
+VERSION = "2.1.0"                 # same as app/__version__.py (a test checks)
 
 CONFIG = os.environ.get("PTPW_NETD_CONFIG", "/etc/ptpwatchdog/network.json")
 SOCKET = os.environ.get("PTPW_NETD_SOCKET", "/run/ptpwatchdog/netd.sock")

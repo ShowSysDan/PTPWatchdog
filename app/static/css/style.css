@@ -137,6 +137,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 1.4rem clamp(1rem, 4vw, 2.5re
 .page h3, .page h2 { font-size: 1rem; font-weight: 600; margin: 0.9rem 0 0.3rem; }
 .page h2 { font-size: 1.2rem; margin-top: 2.2rem; }
 .note { margin: 0.8rem 0 0; padding: 0.5rem 0.8rem; border-left: 3px solid var(--crit); max-width: 75ch; }
+.note-warn { border-left-color: var(--warn); }
 .empty { color: var(--ink-2); margin: 0.2rem 0; }
 .hint { color: var(--ink-2); font-size: 0.87rem; font-weight: 400; }
 

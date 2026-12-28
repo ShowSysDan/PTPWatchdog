@@ -6,6 +6,31 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [2.1.0] — 2026-12-28
+
+### Added
+- **Ignore a network in Uptime Kuma**, for example during tests. An admin selects a
+  time from 1 hour to 7 days, or *Until I stop it*. The monitor of the network stays
+  up, and the overall monitor does not include the network. The monitoring, the event
+  log and syslog continue. New events: `kuma_ignored` and `kuma_ignore_ended`.
+- **The access list of 321Theater** (version 3.110.0 and newer). PTPWatchdog adds its
+  name to *Connected Apps*. When the list is on, 321Theater controls who can open
+  PTPWatchdog and who is an admin. PTPWatchdog reads the list for each request and
+  keeps an answer for 30 seconds.
+- The Settings page shows the users who are not in the access list. An admin sets the
+  list to on there. Before that, the sign-in does not change.
+- `manage.py check` also shows the database rights for the access list.
+- Optional items in `.env`: `PTPWATCHDOG_URL` and `THEATER_APP_KEY`.
+
+### Changed
+- When the access list is on, a user with a temporary password cannot use PTPWatchdog
+  before they set a new password in 321Theater.
+- When a user has no access, an open page shows this automatically.
+
+Deploy: `git pull && sudo systemctl restart ptpwatchdog`. For the access list, add the
+two new database rights (README, *Database role*). Then set the list to on (README,
+*Sign-in*).
+
 ## [2.0.0] — 2026-12-24
 
 ### Changed

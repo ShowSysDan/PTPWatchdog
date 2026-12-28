@@ -475,3 +475,47 @@ def test_a_stuck_server_does_not_hold_us(app, monkeypatch):
     finally:
         db._waiting.limit = 15.0
     assert time.monotonic() - began < 3 and db.query("SELECT 1 AS x") == [{"x": 1}]
+
+
+def test_ignore_button(app, tmp_path):
+    b = Browser(app, "boss")
+    b.post("/listeners/add", label="Main", interface="eth0")
+    assert "Ignore in Uptime Kuma" not in b.get("/listeners/1").text      # nothing to ignore it in
+    b.post("/listeners/1/save", label="Main", kuma_url="https://kuma.example/api/push/tok")
+    assert "Ignore in Uptime Kuma" in b.get("/listeners/1").text
+    assert b.post("/listeners/1/ignore", **{"for": "x"}).status_code == 400
+    assert b.post("/listeners/1/ignore").status_code == 400
+    for choice, words in (("1h", "ignores this network for Uptime Kuma until 20"), ("on", "until an admin stops this")):
+        b.post("/listeners/1/ignore", **{"for": choice})
+        for url in ("/", "/listeners/1"):
+            assert words in b.get(url).text
+        assert "Stop ignoring" in b.get("/listeners/1").text
+        assert b.get("/api/status").json["listeners"][0]["ignored"] is True
+        assert watcher.ignored(live.current()[0][0])
+    # kept over a restart without the database, also "until I stop it"
+    assert live._from_file() and watcher.ignored(live.current()[0][0])
+    b.post("/listeners/1/save", label="Main", kuma_url_clear="1")        # no URL left: it can still be stopped
+    assert "Stop ignoring" in b.get("/listeners/1").text
+    b.post("/listeners/1/ignore", **{"for": "stop"})
+    assert not watcher.ignored(live.current()[0][0]) and "Stop ignoring" not in b.get("/listeners/1").text
+    db.execute("UPDATE listeners SET ignore_until = %s", (time.time() - 1,))
+    assert "ignores this network" not in b.get("/").text
+    events.flush()
+    assert {"LISTENER_IGNORE", "LISTENER_IGNORE_STOP"} <= {e["event"] for e in events.search()}
+
+
+def test_new_column_on_an_older_database(app, pg, pg_url):
+    pg("ALTER TABLE ptpwatchdog.listeners DROP COLUMN ignore_until")
+    db.configure(pg_url, "ptpwatchdog")
+    assert db.query("SELECT ignore_until FROM listeners") == []
+
+
+def test_a_reader_does_not_hold_up_a_start(app, pg_url):
+    other = db.psycopg2.connect(pg_url)                   # such as pg_dump
+    try:
+        other.cursor().execute("SELECT * FROM ptpwatchdog.listeners")
+        db.configure(pg_url, "ptpwatchdog")
+        began = time.monotonic()
+        assert db.query("SELECT 1 AS x") and time.monotonic() - began < 2
+    finally:
+        other.close()
